@@ -51,7 +51,8 @@ def extract_model_name(description: str) -> Optional[str]:
 
     # iPhone (порядок: Pro Max → Pro → Plus → Air → Mini → e → Duo → без суффикса)
     m = re.search(
-        r'iPhone\s+\d+(?:\s+(?:Pro\s+Max|Pro|Plus|Air|Mini|e|Duo))?',
+        r'iPhone\s+(?:\d+\s*)?'
+        r'(?:Pro\s+Max|Pro|Plus|Air|Mini|Duo|e)?',
         d, re.IGNORECASE
     )
     if m:
