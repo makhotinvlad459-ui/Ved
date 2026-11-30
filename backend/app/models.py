@@ -3,6 +3,7 @@ from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, T
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from .database import Base
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Float, UniqueConstraint
 
 
 class Category(Base):
@@ -284,3 +285,24 @@ class CzCategoryMapping(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, onupdate=func.now())
+
+class CzBrandModelRef(Base):
+    """
+    Справочник «Товарный знак и модель для целей технологического сбора».
+    Загружается из одного xlsx (все бренды: Apple, Samsung, Lenovo, ...).
+    Поиск при генерации K3: tnved + brand + model.
+    """
+    __tablename__ = "cz_brand_model_refs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tnved = Column(String(20), nullable=False, index=True)    # 8517130000 / 8471300000
+    brand = Column(String(100), nullable=False, index=True)   # APPLE / SAMSUNG / LENOVO
+    model = Column(String(200), nullable=False, index=True)   # IPHONE 17 PRO MAX / ИНАЯ МОДЕЛЬ
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("tnved", "brand", "model", name="uq_cz_brand_model_ref"),
+    )    

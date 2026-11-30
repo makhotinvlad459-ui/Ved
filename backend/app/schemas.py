@@ -493,3 +493,46 @@ class AIConfirmResponse(BaseModel):
     type: str  # "result" | "cancelled" | "error"
     text: Optional[str] = None
     result: Optional[dict] = None    
+
+# ============================================================
+# ЧЕСТНЫЙ ЗНАК — СПРАВОЧНИК «ТОВАРНЫЙ ЗНАК И МОДЕЛЬ»
+# ============================================================
+
+class CzBrandModelRefBase(BaseModel):
+    tnved: str
+    brand: str
+    model: str
+
+
+class CzBrandModelRefCreate(CzBrandModelRefBase):
+    pass
+
+
+class CzBrandModelRefUpdate(BaseModel):
+    tnved: Optional[str] = None
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class CzBrandModelRefResponse(CzBrandModelRefBase):
+    id: int
+    is_active: bool
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class CzBrandModelRefUploadResponse(BaseModel):
+    loaded: int
+    skipped: int
+    deleted: int
+    mode: str
+
+
+class CzBrandModelRefStats(BaseModel):
+    total: int
+    by_tnved: Dict[str, int]
+    by_brand: Dict[str, int]    

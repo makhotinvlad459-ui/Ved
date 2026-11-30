@@ -8,7 +8,8 @@ from typing import Dict, List, Any, Optional
 
 from sqlalchemy.orm import Session
 
-from app.models import CzCardProduct, CzColorMapping, CzCategoryMapping
+from app.models import CzCardProduct, CzColorMapping, CzCategoryMapping, CzBrandModelRef
+from app.services.cz_brand_model_refs import resolve_brand_model
 
 
 TEMPLATES_DIR = "/app/app/templates"
@@ -144,6 +145,7 @@ def generate_category_file(
     category_mapping: CzCategoryMapping,
     color_mappings: List[CzColorMapping],
     product_cache: Dict[str, CzCardProduct],
+    brand_model_refs: List[CzBrandModelRef],
     output_path: str,
 ) -> str:
     template_name = CATEGORY_TO_TEMPLATE.get(category)
@@ -216,6 +218,15 @@ def generate_category_file(
             rom_type = "Тбайт"
             rom_value = rom_gb // 1024
 
+        # === Резолв новых полей Е (Товарный знак) и V (Товарный знак и модель) ===
+        tovarny_znak, brand_model_value = resolve_brand_model(
+            tnved=category_mapping.tnved,
+            brand_raw=brand,
+            description=description,
+            model_name=model_name,
+            refs=brand_model_refs,
+        )
+
         # === Текстовые колонки: GTIN (A), Tnved (B), Tnved (U) ===
         _set_text_cell(ws, current_row, 1, gtin)   # A: GTIN
         _set_text_cell(ws, current_row, 2, tnved)  # B: Tnved
@@ -224,7 +235,7 @@ def generate_category_file(
         # === Остальные колонки ===
         ws.cell(current_row, 3).value = k3
         ws.cell(current_row, 4).value = full_name
-        ws.cell(current_row, 5).value = brand
+        ws.cell(current_row, 5).value = tovarny_znak or ""      # E: Товарный знак
         ws.cell(current_row, 6).value = okpd2
         ws.cell(current_row, 7).value = "Артикул"
         ws.cell(current_row, 8).value = part_number
@@ -240,13 +251,13 @@ def generate_category_file(
         ws.cell(current_row, 18).value = rom_value
         ws.cell(current_row, 19).value = cpu_vendor
         ws.cell(current_row, 20).value = cpu_model
-        ws.cell(current_row, 22).value = "НЕТ"
+        ws.cell(current_row, 22).value = brand_model_value or ""  # V: Товарный знак и модель
 
         # Подсветка пустых критичных полей
         for col_idx, val in [
             (1, gtin),
             (4, full_name),
-            (5, brand),
+            (5, tovarny_znak),
             (8, part_number),
             (11, color_cz),
             (14, screen_size),
@@ -331,6 +342,12 @@ def generate_cz_cards_zip(
     ).all()
     product_cache = {p.model_name.lower(): p for p in cz_products}
 
+    # === Справочник «Товарный знак и модель» из БД (одна загрузка на весь ZIP) ===
+    brand_model_refs = db.query(CzBrandModelRef).filter(
+        CzBrandModelRef.is_active == True
+    ).all()
+    print(f"   📚 Справочник моделей: {len(brand_model_refs)} записей")
+
     work_dir = os.path.join(OUTPUT_DIR, f"{session_id}_cz_cards_parts")
     os.makedirs(work_dir, exist_ok=True)
 
@@ -358,6 +375,7 @@ def generate_cz_cards_zip(
             category_mapping=cm,
             color_mappings=color_mappings,
             product_cache=product_cache,
+            brand_model_refs=brand_model_refs,
             output_path=output_path,
         )
 
