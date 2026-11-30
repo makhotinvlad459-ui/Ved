@@ -345,7 +345,7 @@ def resolve_brand_model(
         if r.brand != brand:
             continue
         brand_exists = True
-        value = f"{r.brand} {r.model}".strip()
+        value = r.model  # только модель, без бренда
         refs_by_key[(r.tnved, r.brand, r.model)] = value
         if r.model.upper() == "ИНАЯ МОДЕЛЬ":
             other_model_fallback = value
