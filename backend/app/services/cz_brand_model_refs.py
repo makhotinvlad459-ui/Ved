@@ -324,11 +324,7 @@ def resolve_brand_model(
     """
     Возвращает (tovarny_znak, brand_model_value) для колонок E и V.
 
-    - (None, None)          — бренда нет в справочнике (обе колонки пустые)
-    - (brand, None)          — бренд есть, но модель не нашли (V пусто, E = brand)
-       (на самом деле по ТЗ: <BRAND> ИНАЯ МОДЕЛЬ — если модель не найдена)
-    - (brand, "<BRAND> <MODEL>") — нашли точную модель
-    - (brand, "<BRAND> ИНАЯ МОДЕЛЬ") — модель не найдена
+    Значение для V формируется в формате БРЕНД:::МОДЕЛЬ (как требует ЧЗ).
     """
     brand = normalize_brand(brand_raw)
     if not brand:
@@ -337,7 +333,7 @@ def resolve_brand_model(
     # Индексируем только записи этого tnved + brand
     refs_by_key = {}
     brand_exists = False
-    other_model_fallback = None  # <BRAND> ИНАЯ МОДЕЛЬ
+    other_model_fallback = None  # APPLE:::ИНАЯ МОДЕЛЬ
 
     for r in refs:
         if r.tnved != tnved:
@@ -345,8 +341,11 @@ def resolve_brand_model(
         if r.brand != brand:
             continue
         brand_exists = True
-        value = r.model  # только модель, без бренда
+
+        # Формат ЧЗ: БРЕНД:::МОДЕЛЬ
+        value = f"{r.brand}:::{r.model}"
         refs_by_key[(r.tnved, r.brand, r.model)] = value
+
         if r.model.upper() == "ИНАЯ МОДЕЛЬ":
             other_model_fallback = value
 
