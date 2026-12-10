@@ -316,4 +316,5 @@ class AppleModel(Base):
     model_numbers = Column(JSON)    # ["A3472", "A3713", ...]
     identifier = Column(String)
     released = Column(String)
-    is_active = Column(Boolean, default=True)        
+    is_active = Column(Boolean, default=True)
+    raw_json = Column(Text, nullable=True)        

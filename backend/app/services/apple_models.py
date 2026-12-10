@@ -237,7 +237,7 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
             "model_numbers": model_numbers,
             "identifier": identifier,
             "released": str(dev.get("released")) if dev.get("released") else None,
-            "raw_json": json.dumps(dev, ensure_ascii=False),
+            
         })
 
     # dedupe по (name, model_numbers) — на всякий случай
@@ -270,7 +270,7 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
             added += 1
         else:
             changed = False
-            for field in ("category", "family", "variant", "identifier", "released", "raw_json"):
+            for field in ("category", "family", "variant", "identifier", "released"):
                 if getattr(obj, field) != r[field]:
                     setattr(obj, field, r[field])
                     changed = True
