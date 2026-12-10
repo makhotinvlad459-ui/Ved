@@ -47,65 +47,38 @@ def _extract_chip(n: str) -> str:
     return m.group(0) if m else ""
 
 
-def parse_name(name: str, type_: Optional[str]) -> tuple[str, str, str]:
+def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str]:
     """
     Возвращает (category, family, variant).
-    category — для аккордеона верхнего уровня
-    family   — группа внутри категории
-    variant  — конкретный вариант (может совпадать с name)
+    category=None — запись не должна попадать в каталог (софт, SDK, VM).
     """
     n = (name or "").strip()
     t = (type_ or "").strip()
     low = n.lower()
 
     # ---------- КАТЕГОРИЯ ----------
-    if t == "iPhone":
-        category = "Смартфоны"
-    elif t == "iPad":
-        category = "Планшеты"
-    elif t == "Watch":
-        category = "Часы"
-    elif t == "AirPods":
-        category = "Наушники"
-    elif t == "Vision":
-        category = "Vision Pro"
-    elif t == "Mac":
-        category = "Ноутбуки" if "macbook" in low else "Компьютеры"
-    elif t == "Cases":
-        category = "Чехлы"
-    elif t in ("Accessories", "Adapters"):
-        if any(k in low for k in ("power adapter", "charger", "cable", "magsafe")):
-            category = "Зарядки и кабели"
-        elif "dock" in low:
-            category = "Док-станции"
-        elif any(k in low for k in ("strap", "band", "wrist")):
-            category = "Ремешки"
-        elif any(k in low for k in ("keyboard", "mouse", "pencil", "trackpad")):
-            category = "Периферия"
-        elif "case" in low or "folio" in low or "sleeve" in low:
-            category = "Чехлы"
-        else:
-            category = "Прочие аксессуары"
-    else:
-        category = t or "Другое"
+    category = TYPE_TO_CATEGORY.get(t, "Прочее")
+    if category is None:
+        return None, n, n
 
     # ---------- СЕМЕЙСТВО + ВАРИАНТ ----------
 
-    # MacBook Air / Pro
+    # MacBook Air / Pro / Neo
     if low.startswith("macbook air"):
         m = re.search(r'macbook air\s+(\d+)', low)
         family = f"MacBook Air {m.group(1)}\"" if m else "MacBook Air"
-        variant = _extract_chip(n) or n
-        return category, family, variant
+        return category, family, _extract_chip(n) or n
 
     if low.startswith("macbook pro"):
         m = re.search(r'macbook pro\s+(\d+)', low)
         family = f"MacBook Pro {m.group(1)}\"" if m else "MacBook Pro"
-        variant = _extract_chip(n) or n
-        return category, family, variant
+        return category, family, _extract_chip(n) or n
 
     if low.startswith("macbook neo"):
         return category, "MacBook Neo", _extract_chip(n) or n
+
+    if low.startswith("macbook"):
+        return category, "MacBook", _extract_chip(n) or n
 
     if low.startswith("mac mini"):
         return category, "Mac mini", _extract_chip(n) or n
@@ -121,16 +94,13 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[str, str, str]:
         family = f"iMac {m.group(1)}\"" if m else "iMac"
         return category, family, _extract_chip(n) or n
 
-    # iPhone: iPhone 17, 17 Pro, 17 Pro Max, 17e, 18 ...
+    # iPhone
     if low.startswith("iphone"):
         m = re.search(r'iphone\s+(\d+)', low)
-        if m:
-            family = f"iPhone {m.group(1)}"
-        else:
-            family = "iPhone"
+        family = f"iPhone {m.group(1)}" if m else "iPhone"
         return category, family, n
 
-    # iPad: iPad Pro 11, iPad Air 13, iPad mini ...
+    # iPad
     if low.startswith("ipad"):
         m = re.search(r'ipad\s+(pro|air|mini)?\s*(\d+)?', low)
         if m and (m.group(1) or m.group(2)):
@@ -158,7 +128,7 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[str, str, str]:
             family = "Apple Watch"
         return category, family, n
 
-    # AirPods
+    # AirPods / Beats (наушники)
     if "airpods" in low or "air pods" in low:
         m = re.search(r'air\s*pods\s*(pro|max)?\s*(\d+)?', low)
         parts = ["AirPods"]
@@ -170,42 +140,24 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[str, str, str]:
         family = " ".join(parts) if len(parts) > 1 else "AirPods"
         return category, family, n
 
+    if "beats" in low:
+        return category, n, n
+
     # Vision
     if "vision" in low:
         return category, "Apple Vision", n
 
-    # --- Аксессуары: зарядки / кабели ---
+    # --- Зарядки и кабели ---
     if category == "Зарядки и кабели":
-        # 20W USB-C Power Adapter -> family="Power Adapter", variant="20W"
         m = re.search(r'(\d+)\s*W\s+USB-C\s+Power Adapter', n, re.IGNORECASE)
         if m:
             return category, "USB-C Power Adapter", f"{m.group(1)}W"
         if "magsafe" in low and "charger" in low:
             return category, "MagSafe Charger", n
-        if "cable" in low:
-            return category, n, n
         return category, n, n
 
-    # --- Док-станции ---
-    if category == "Док-станции":
-        return category, n, n
-
-    # --- Ремешки ---
-    if category == "Ремешки":
-        return category, n, n
-
-    # --- Периферия ---
-    if category == "Периферия":
-        return category, n, n
-
-    # --- Чехлы ---
-    if category == "Чехлы":
-        # "iPhone 12 Pro Max Clear Case with MagSafe" -> family="Clear Case with MagSafe", variant=name
-        return category, n, n
-
-    # --- Прочие аксессуары ---
+    # --- Всё остальное: family = name, variant = name ---
     return category, n, n
-
 
 # ------------------------------------------------------------
 # 3. Синхронизация
@@ -225,6 +177,8 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
 
         type_ = dev.get("type")
         category, family, variant = parse_name(name, type_)
+        if category is None:
+            continue   # софт, SDK, VM — не сохраняем в каталог
 
         identifiers = dev.get("identifier") or []
         identifier = identifiers[0] if identifiers else None
