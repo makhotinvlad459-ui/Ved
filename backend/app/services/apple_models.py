@@ -46,6 +46,90 @@ def _extract_chip(n: str) -> str:
     m = re.search(r'\bM\d+(?:\s+(?:Pro|Max|Ultra))?', n)
     return m.group(0) if m else ""
 
+TYPE_TO_CATEGORY = {
+    # --- Современные устройства ---
+    "iPhone": "Смартфоны",
+    "iPad": "Планшеты",
+    "iPad Pro": "Планшеты",
+    "iPad Air": "Планшеты",
+    "iPad mini": "Планшеты",
+    "Watch": "Часы",
+    "Apple Watch": "Часы",
+    "AirPods": "Наушники",
+    "Vision": "Vision Pro",
+
+    # --- Mac ---
+    "Mac": "Компьютеры",
+    "MacBook": "Ноутбуки",
+    "MacBook Air": "Ноутбуки",
+    "MacBook Pro": "Ноутбуки",
+    "MacBook Neo": "Ноутбуки",
+    "iMac": "Компьютеры",
+    "Mac mini": "Компьютеры",
+    "Mac Studio": "Компьютеры",
+    "Mac Pro": "Компьютеры",
+    "Xserve": "Компьютеры (архив)",
+    "eMac": "Компьютеры (архив)",
+    "Macintosh": "Компьютеры (архив)",
+    "PowerMac": "Компьютеры (архив)",
+    "PowerBook": "Ноутбуки (архив)",
+    "iBook": "Ноутбуки (архив)",
+
+    # --- Аксессуары / питание ---
+    "Power": "Зарядки и кабели",
+    "Batteries": "Зарядки и кабели",
+    "Adapters": "Зарядки и кабели",
+    "Keyboard": "Периферия",
+    "Mouse": "Периферия",
+    "Trackpad": "Периферия",
+    "Apple Pencil": "Периферия",
+    "Display": "Мониторы",
+    "Graphics Cards": "Комплектующие",
+    "Storage": "Комплектующие",
+    "Network Card": "Комплектующие",
+    "Compute Module": "Комплектующие",
+    "Module": "Комплектующие",
+    "Cases": "Чехлы",
+    "Accessories": "Прочие аксессуары",
+    "Remote": "Прочие аксессуары",
+    "Security": "Прочие аксессуары",
+    "Credit Cards": "Прочие аксессуары",
+    "AirTag": "Прочие аксессуары",
+    "Beddit": "Прочие аксессуары",
+    "Apple HomeView": "Прочие аксессуары",
+    "Simulator": "Прочие аксессуары",
+
+    # --- Аудио ---
+    "Audio": "Аудио",
+    "Headset": "Аудио",
+    "Beats Earbuds": "Наушники",
+    "Beats Headphones": "Наушники",
+    "Beats Speakers": "Аудио",
+    "HomePod": "Аудио",
+
+    # --- ТВ / медиа ---
+    "Apple TV": "ТВ-приставки",
+
+    # --- iPod ---
+    "iPod": "Плееры (архив)",
+    "iPod touch": "Плееры (архив)",
+    "iPod shuffle": "Плееры (архив)",
+    "iPod nano": "Плееры (архив)",
+    "iPod mini": "Плееры (архив)",
+
+    # --- Сеть / старое ---
+    "AirPort": "Сетевое оборудование",
+    "iBridge": "Сетевое оборудование",
+    "Bluetooth": "Сетевое оборудование",
+
+    # --- Софт / SDK / VM — не показываем ---
+    "Software": None,
+    "SDK": None,
+    "Virtual Machine": None,
+
+    # --- Разное ---
+    "Other": "Прочее",
+}
 
 def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str]:
     """
