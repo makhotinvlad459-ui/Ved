@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1 import (
     upload, models, categories, colors, packing_list,
     chestny_znak, commercial_offer, cz_codes,
-    cz, cz_brand_model_refs, for_alice, ai, news,
+    cz, cz_brand_model_refs, for_alice, ai, news, apple, 
 )
 
 from app.database import get_db
@@ -64,6 +64,7 @@ app.include_router(cz_brand_model_refs.router, prefix="/api/v1")
 app.include_router(for_alice.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
 app.include_router(news.router, prefix = "/api/v1")
+app.include_router(apple.router, prefix="/api/v1")
 
 
 # ============================================================

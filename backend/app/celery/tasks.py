@@ -920,3 +920,25 @@ def process_cz_codes(session_id: str):
         traceback.print_exc()
         _mark_session_error(session_id, str(e))
         raise
+
+@celery_app.task(name="sync_apple_models")
+def sync_apple_models_task():
+    """Дважды в сутки подтягивает справочник Apple из AppleDB."""
+    import os
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.services.apple_models import sync_apple_models
+
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url:
+        raise RuntimeError("DATABASE_URL не задан")
+
+    engine = create_engine(db_url)
+    Session = sessionmaker(bind=engine)
+    try:
+        with Session() as db:
+            result = sync_apple_models(db, replace=False)
+        print(f"[sync_apple_models] {result}")
+        return result
+    finally:
+        engine.dispose()

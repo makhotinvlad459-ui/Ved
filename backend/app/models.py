@@ -305,4 +305,16 @@ class CzBrandModelRef(Base):
 
     __table_args__ = (
         UniqueConstraint("tnved", "brand", "model", name="uq_cz_brand_model_ref"),
-    )    
+    )
+
+class AppleModel(Base):
+    __tablename__ = "apple_models"
+    id = Column(Integer, primary_key=True)
+    name = Column(String)           # полное имя
+    category = Column(String)       # "Ноутбуки", "Зарядки и кабели", ...
+    family = Column(String)         # "MacBook Air 13\"", "iPhone 17", "20W USB-C Power Adapter"
+    variant = Column(String)        # "M5", "17 Pro Max", "20W"
+    model_numbers = Column(JSON)    # ["A3472", "A3713", ...]
+    identifier = Column(String)
+    released = Column(String)
+    is_active = Column(Boolean, default=True)        

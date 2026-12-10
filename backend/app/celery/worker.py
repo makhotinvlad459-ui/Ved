@@ -28,6 +28,8 @@ celery_app.conf.update(
 def ping():
     """Тестовая задача"""
     return "pong"
+
+
 # ============================================
 # Настройка периодических задач (Celery Beat)
 # ============================================
@@ -38,5 +40,10 @@ celery_app.conf.beat_schedule = {
         'task': 'cleanup_old_files',
         'schedule': crontab(hour=3, minute=0),  # каждый день в 3:00
         'args': (),
+    },
+    # Справочник Apple из AppleDB — дважды в сутки (03:30 и 15:30 UTC)
+    'sync-apple-models': {
+        'task': 'sync_apple_models',
+        'schedule': crontab(hour="3,15", minute="30"),
     },
 }
