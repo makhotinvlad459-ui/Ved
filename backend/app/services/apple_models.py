@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 APPLEDB_URL = "https://api.appledb.dev/device/main.json"
 
+
 # ------------------------------------------------------------
 # 1. Загрузка
 # ------------------------------------------------------------
@@ -46,6 +47,17 @@ def _extract_chip(n: str) -> str:
     m = re.search(r'\bM\d+(?:\s+(?:Pro|Max|Ultra))?', n)
     return m.group(0) if m else ""
 
+
+def _extract_size(n: str) -> Optional[str]:
+    """Ищет размер экрана: '13"', '13-inch', '13 inch', '14-inch' и т.п.
+    Возвращает строку вида '13"' или None."""
+    m = re.search(r'(\d+)(?:"|-inch|\s*inch)', n, re.IGNORECASE)
+    return f'{m.group(1)}"' if m else None
+
+
+# ============================================================
+# Соответствие type из AppleDB -> категория на фронте
+# ============================================================
 TYPE_TO_CATEGORY = {
     # --- Современные устройства ---
     "iPhone": "Смартфоны",
@@ -131,6 +143,7 @@ TYPE_TO_CATEGORY = {
     "Other": "Прочее",
 }
 
+
 def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str]:
     """
     Возвращает (category, family, variant).
@@ -147,15 +160,16 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
 
     # ---------- СЕМЕЙСТВО + ВАРИАНТ ----------
 
-    # MacBook Air / Pro / Neo
-    if low.startswith("macbook air"):
-        m = re.search(r'macbook air\s+(\d+)', low)
-        family = f"MacBook Air {m.group(1)}\"" if m else "MacBook Air"
+    # MacBook Air — размер ищем в любом месте имени
+    if low.startswith("macbook air") or low.startswith("unreleased macbook air"):
+        size = _extract_size(n)
+        family = f"MacBook Air {size}" if size else "MacBook Air"
         return category, family, _extract_chip(n) or n
 
+    # MacBook Pro — аналогично
     if low.startswith("macbook pro"):
-        m = re.search(r'macbook pro\s+(\d+)', low)
-        family = f"MacBook Pro {m.group(1)}\"" if m else "MacBook Pro"
+        size = _extract_size(n)
+        family = f"MacBook Pro {size}" if size else "MacBook Pro"
         return category, family, _extract_chip(n) or n
 
     if low.startswith("macbook neo"):
@@ -173,18 +187,19 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
     if low.startswith("mac pro"):
         return category, "Mac Pro", _extract_chip(n) or n
 
+    # iMac — размер в любом месте имени
     if low.startswith("imac"):
-        m = re.search(r'imac\s+(\d+)', low)
-        family = f"iMac {m.group(1)}\"" if m else "iMac"
+        size = _extract_size(n)
+        family = f"iMac {size}" if size else "iMac"
         return category, family, _extract_chip(n) or n
 
-    # iPhone
+    # iPhone: iPhone 17, 17 Pro, 17 Pro Max, 17e, 18 ...
     if low.startswith("iphone"):
         m = re.search(r'iphone\s+(\d+)', low)
         family = f"iPhone {m.group(1)}" if m else "iPhone"
         return category, family, n
 
-    # iPad
+    # iPad: iPad Pro 11, iPad Air 13, iPad mini ...
     if low.startswith("ipad"):
         m = re.search(r'ipad\s+(pro|air|mini)?\s*(\d+)?', low)
         if m and (m.group(1) or m.group(2)):
@@ -212,7 +227,7 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
             family = "Apple Watch"
         return category, family, n
 
-    # AirPods / Beats (наушники)
+    # AirPods
     if "airpods" in low or "air pods" in low:
         m = re.search(r'air\s*pods\s*(pro|max)?\s*(\d+)?', low)
         parts = ["AirPods"]
@@ -224,6 +239,7 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
         family = " ".join(parts) if len(parts) > 1 else "AirPods"
         return category, family, n
 
+    # Beats
     if "beats" in low:
         return category, n, n
 
@@ -242,6 +258,7 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
 
     # --- Всё остальное: family = name, variant = name ---
     return category, n, n
+
 
 # ------------------------------------------------------------
 # 3. Синхронизация
@@ -262,7 +279,8 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
         type_ = dev.get("type")
         category, family, variant = parse_name(name, type_)
         if category is None:
-            continue   # софт, SDK, VM — не сохраняем в каталог
+            # софт, SDK, VM — не сохраняем
+            continue
 
         identifiers = dev.get("identifier") or []
         identifier = identifiers[0] if identifiers else None
@@ -275,10 +293,10 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
             "model_numbers": model_numbers,
             "identifier": identifier,
             "released": str(dev.get("released")) if dev.get("released") else None,
-            
+            "raw_json": json.dumps(dev, ensure_ascii=False),
         })
 
-    # dedupe по (name, model_numbers) — на всякий случай
+    # dedupe по (name, model_numbers)
     seen = set()
     unique_rows = []
     for r in rows:
@@ -308,7 +326,7 @@ def sync_apple_models(db: Session, replace: bool = False) -> dict:
             added += 1
         else:
             changed = False
-            for field in ("category", "family", "variant", "identifier", "released"):
+            for field in ("category", "family", "variant", "identifier", "released", "raw_json"):
                 if getattr(obj, field) != r[field]:
                     setattr(obj, field, r[field])
                     changed = True
