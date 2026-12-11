@@ -222,11 +222,11 @@ class HomeScreen extends StatelessWidget {
                         route: '/declaration',
                       ),
                       _ServiceItem(
-                        iicon: Icons.devices_other,
-                        title: 'Справочник Apple',
-                        color: Colors.indigo,
-                        route: '/apple-catalog',
-                      ),
+  icon: Icons.devices_other,
+  title: 'Справочник Apple',
+  color: Colors.indigo,
+  route: '/apple-catalog',
+),
                       _ServiceItem(
                         icon: Icons.inventory_2_outlined,
                         title: 'Packing List',

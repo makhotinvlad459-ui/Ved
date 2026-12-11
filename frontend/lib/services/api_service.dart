@@ -1,5 +1,7 @@
 // frontend/lib/services/api_service.dart
 import 'package:dio/dio.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 class ApiService {
   static const String baseUrl = String.fromEnvironment(
