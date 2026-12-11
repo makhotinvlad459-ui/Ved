@@ -66,8 +66,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
     );
   }
 
-  /// Фильтрует каталог по запросу.
-  /// Возвращает {category: {family: [variants]}} только с совпадениями.
   Map<String, dynamic> _filteredCatalog() {
     if (_query.trim().isEmpty) return _catalog;
     final q = _query.trim().toLowerCase();
@@ -156,11 +154,14 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           ),
         ),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? _buildError()
-              : _buildContent(isDark),
+      // === ГЛАВНОЕ: SelectionArea разрешает выделять текст мышью через виджеты ===
+      body: SelectionArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? _buildError()
+                : _buildContent(isDark),
+      ),
     );
   }
 
@@ -205,8 +206,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
     }
 
     final categories = filtered.keys.toList();
-    // Если поиск активен — показываем все категории с совпадениями,
-    // иначе — выбранную.
     final activeCategory = _query.isNotEmpty
         ? categories.first
         : (_selectedCategory != null && filtered.containsKey(_selectedCategory)
@@ -327,11 +326,11 @@ class _CategoryList extends StatelessWidget {
           selectedTileColor: isDark
               ? Colors.blue.withOpacity(0.15)
               : Colors.blue.withOpacity(0.08),
-          title: Text(cat),
+          title: SelectableText(cat),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
+              SelectableText(
                 '${counts[cat] ?? 0}',
                 style: TextStyle(
                   fontSize: 12,
@@ -404,13 +403,13 @@ class _FamilyList extends StatelessWidget {
             tilePadding: const EdgeInsets.symmetric(horizontal: 16),
             childrenPadding:
                 const EdgeInsets.only(left: 16, right: 16, bottom: 12),
-            title: Text(
+            title: SelectableText(
               fam,
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
             subtitle: Row(
               children: [
-                Text(
+                SelectableText(
                   '${variants.length} вариант${_plural(variants.length)}',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
@@ -465,10 +464,10 @@ class _FamilyList extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(variantName,
+                          SelectableText(variantName,
                               style: const TextStyle(fontSize: 14)),
                           if (released != null)
-                            Text(
+                            SelectableText(
                               released,
                               style: const TextStyle(
                                   fontSize: 11, color: Colors.grey),
@@ -480,39 +479,32 @@ class _FamilyList extends StatelessWidget {
                     Expanded(
                       flex: 2,
                       child: codes.isEmpty
-                          ? const Text('—',
+                          ? const SelectableText('—',
                               style: TextStyle(color: Colors.grey))
                           : Wrap(
                               spacing: 6,
                               runSpacing: 4,
                               children: codes
-                                  .map((c) => InkWell(
-                                        onTap: () => onCopy(
-                                          c,
-                                          label: 'Скопировано: $c',
+                                  .map((c) => Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? Colors.blue.shade900
+                                                  .withOpacity(0.4)
+                                              : Colors.blue.shade50,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
                                         ),
-                                        borderRadius:
-                                            BorderRadius.circular(6),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 2),
-                                          decoration: BoxDecoration(
+                                        // Номер модели теперь выделяется мышью
+                                        child: SelectableText(
+                                          c,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontFamily: 'monospace',
                                             color: isDark
-                                                ? Colors.blue.shade900
-                                                    .withOpacity(0.4)
-                                                : Colors.blue.shade50,
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            c,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontFamily: 'monospace',
-                                              color: isDark
-                                                  ? Colors.blue.shade200
-                                                  : Colors.blue.shade800,
-                                            ),
+                                                ? Colors.blue.shade200
+                                                : Colors.blue.shade800,
                                           ),
                                         ),
                                       ))
