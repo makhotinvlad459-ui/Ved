@@ -1,5 +1,6 @@
 // frontend/lib/screens/apple_catalog_screen.dart
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 
@@ -16,11 +17,19 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
   Map<String, dynamic> _catalog = {};
   String? _selectedCategory;
   final Set<String> _expandedFamilies = {};
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -46,6 +55,58 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
     }
   }
 
+  void _copy(String text, {String? label}) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(label ?? 'Скопировано: $text'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// Фильтрует каталог по запросу.
+  /// Возвращает {category: {family: [variants]}} только с совпадениями.
+  Map<String, dynamic> _filteredCatalog() {
+    if (_query.trim().isEmpty) return _catalog;
+    final q = _query.trim().toLowerCase();
+    final result = <String, dynamic>{};
+
+    _catalog.forEach((cat, familiesRaw) {
+      final families = familiesRaw as Map<String, dynamic>;
+      final matchedFamilies = <String, dynamic>{};
+
+      families.forEach((fam, variantsRaw) {
+        final variants = (variantsRaw as List).cast<Map<String, dynamic>>();
+        final matchedVariants = <Map<String, dynamic>>[];
+
+        for (final v in variants) {
+          final variantName = (v['variant'] as String? ?? '').toLowerCase();
+          final codes = (v['model_numbers'] as List?)?.cast<String>() ?? [];
+
+          final famMatch = fam.toLowerCase().contains(q);
+          final varMatch = variantName.contains(q);
+          final codeMatch = codes.any((c) => c.toLowerCase().contains(q));
+
+          if (famMatch || varMatch || codeMatch) {
+            matchedVariants.add(v);
+          }
+        }
+
+        if (matchedVariants.isNotEmpty) {
+          matchedFamilies[fam] = matchedVariants;
+        }
+      });
+
+      if (matchedFamilies.isNotEmpty) {
+        result[cat] = matchedFamilies;
+      }
+    });
+
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -64,6 +125,36 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
             onPressed: _loading ? null : _load,
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(56),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() => _query = v),
+              decoration: InputDecoration(
+                hintText: 'Поиск: iPhone 18, A3449, M5...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      ),
+                filled: true,
+                fillColor: isDark ? Colors.grey.shade900 : Colors.grey.shade100,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 0),
+              ),
+            ),
+          ),
+        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -82,9 +173,12 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           children: [
             const Icon(Icons.error_outline, size: 48, color: Colors.red),
             const SizedBox(height: 12),
-            Text('Не удалось загрузить справочник', style: Theme.of(context).textTheme.titleMedium),
+            Text('Не удалось загрузить справочник',
+                style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text(_error ?? '', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+            Text(_error ?? '',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.grey)),
             const SizedBox(height: 16),
             ElevatedButton(onPressed: _load, child: const Text('Повторить')),
           ],
@@ -94,14 +188,32 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
   }
 
   Widget _buildContent(bool isDark) {
-    if (_catalog.isEmpty) {
-      return const Center(child: Text('Справочник пуст'));
+    final filtered = _filteredCatalog();
+
+    if (filtered.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _query.isEmpty
+                ? 'Справочник пуст'
+                : 'Ничего не найдено по запросу «$_query»',
+            style: const TextStyle(color: Colors.grey),
+          ),
+        ),
+      );
     }
 
-    final categories = _catalog.keys.toList();
-    final families = _selectedCategory == null
-        ? <String, dynamic>{}
-        : (_catalog[_selectedCategory] as Map<String, dynamic>);
+    final categories = filtered.keys.toList();
+    // Если поиск активен — показываем все категории с совпадениями,
+    // иначе — выбранную.
+    final activeCategory = _query.isNotEmpty
+        ? categories.first
+        : (_selectedCategory != null && filtered.containsKey(_selectedCategory)
+            ? _selectedCategory!
+            : categories.first);
+
+    final families = filtered[activeCategory] as Map<String, dynamic>;
 
     final isWide = MediaQuery.of(context).size.width >= 900;
 
@@ -109,12 +221,15 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Левая колонка — категории
           SizedBox(
             width: 260,
             child: _CategoryList(
               categories: categories,
-              selected: _selectedCategory,
+              selected: activeCategory,
+              counts: {
+                for (final c in categories)
+                  c: (filtered[c] as Map<String, dynamic>).length
+              },
               onSelect: (cat) => setState(() {
                 _selectedCategory = cat;
                 _expandedFamilies.clear();
@@ -122,8 +237,50 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
             ),
           ),
           const VerticalDivider(width: 1),
-          // Правая колонка — семейства и варианты
-          Expanded(child: _FamilyList(
+          Expanded(
+            child: _FamilyList(
+              families: families,
+              expanded: _expandedFamilies,
+              onToggle: (fam) => setState(() {
+                if (_expandedFamilies.contains(fam)) {
+                  _expandedFamilies.remove(fam);
+                } else {
+                  _expandedFamilies.add(fam);
+                }
+              }),
+              onCopy: _copy,
+              autoExpand: _query.isNotEmpty,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: DropdownButtonFormField<String>(
+            value: activeCategory,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Категория',
+              border: OutlineInputBorder(),
+            ),
+            items: categories
+                .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                .toList(),
+            onChanged: (cat) {
+              if (cat == null) return;
+              setState(() {
+                _selectedCategory = cat;
+                _expandedFamilies.clear();
+              });
+            },
+          ),
+        ),
+        Expanded(
+          child: _FamilyList(
             families: families,
             expanded: _expandedFamilies,
             onToggle: (fam) => setState(() {
@@ -133,43 +290,10 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
                 _expandedFamilies.add(fam);
               }
             }),
-          )),
-        ],
-      );
-    }
-
-    // Узкий экран: категория — выпадающий список сверху
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: DropdownButtonFormField<String>(
-            value: _selectedCategory,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Категория',
-              border: OutlineInputBorder(),
-            ),
-            items: categories
-                .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                .toList(),
-            onChanged: (cat) => setState(() {
-              _selectedCategory = cat;
-              _expandedFamilies.clear();
-            }),
+            onCopy: _copy,
+            autoExpand: _query.isNotEmpty,
           ),
         ),
-        Expanded(child: _FamilyList(
-          families: families,
-          expanded: _expandedFamilies,
-          onToggle: (fam) => setState(() {
-            if (_expandedFamilies.contains(fam)) {
-              _expandedFamilies.remove(fam);
-            } else {
-              _expandedFamilies.add(fam);
-            }
-          }),
-        )),
       ],
     );
   }
@@ -178,11 +302,13 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
 class _CategoryList extends StatelessWidget {
   final List<String> categories;
   final String? selected;
+  final Map<String, int> counts;
   final ValueChanged<String> onSelect;
 
   const _CategoryList({
     required this.categories,
     required this.selected,
+    required this.counts,
     required this.onSelect,
   });
 
@@ -202,9 +328,23 @@ class _CategoryList extends StatelessWidget {
               ? Colors.blue.withOpacity(0.15)
               : Colors.blue.withOpacity(0.08),
           title: Text(cat),
-          trailing: isActive
-              ? Icon(Icons.chevron_right, color: isDark ? Colors.blue.shade300 : Colors.blue)
-              : null,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${counts[cat] ?? 0}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                ),
+              ),
+              if (isActive) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right,
+                    color: isDark ? Colors.blue.shade300 : Colors.blue),
+              ],
+            ],
+          ),
           onTap: () => onSelect(cat),
         );
       },
@@ -216,11 +356,15 @@ class _FamilyList extends StatelessWidget {
   final Map<String, dynamic> families;
   final Set<String> expanded;
   final ValueChanged<String> onToggle;
+  final void Function(String text, {String? label}) onCopy;
+  final bool autoExpand;
 
   const _FamilyList({
     required this.families,
     required this.expanded,
     required this.onToggle,
+    required this.onCopy,
+    this.autoExpand = false,
   });
 
   @override
@@ -238,7 +382,10 @@ class _FamilyList extends StatelessWidget {
       itemBuilder: (context, i) {
         final fam = familyNames[i];
         final variants = (families[fam] as List).cast<Map<String, dynamic>>();
-        final isOpen = expanded.contains(fam);
+        final isOpen = autoExpand || expanded.contains(fam);
+        final allCodes = variants
+            .expand((v) => (v['model_numbers'] as List?)?.cast<String>() ?? [])
+            .toList();
 
         return Card(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -255,17 +402,57 @@ class _FamilyList extends StatelessWidget {
             initiallyExpanded: isOpen,
             onExpansionChanged: (_) => onToggle(fam),
             tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-            childrenPadding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
+            childrenPadding:
+                const EdgeInsets.only(left: 16, right: 16, bottom: 12),
             title: Text(
               fam,
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
-            subtitle: Text(
-              '${variants.length} вариант${_plural(variants.length)}',
-              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            subtitle: Row(
+              children: [
+                Text(
+                  '${variants.length} вариант${_plural(variants.length)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                if (allCodes.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: () => onCopy(
+                      allCodes.join(', '),
+                      label: 'Скопировано ${allCodes.length} номеров',
+                    ),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.copy,
+                              size: 12,
+                              color: isDark
+                                  ? Colors.blue.shade300
+                                  : Colors.blue),
+                          const SizedBox(width: 3),
+                          Text(
+                            'все (${allCodes.length})',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isDark
+                                  ? Colors.blue.shade300
+                                  : Colors.blue,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
             children: variants.map((v) {
-              final codes = (v['model_numbers'] as List?)?.cast<String>() ?? [];
+              final codes =
+                  (v['model_numbers'] as List?)?.cast<String>() ?? [];
               final variantName = v['variant'] as String? ?? '—';
               final released = v['released'] as String?;
               return Padding(
@@ -278,14 +465,13 @@ class _FamilyList extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            variantName,
-                            style: const TextStyle(fontSize: 14),
-                          ),
+                          Text(variantName,
+                              style: const TextStyle(fontSize: 14)),
                           if (released != null)
                             Text(
                               released,
-                              style: const TextStyle(fontSize: 11, color: Colors.grey),
+                              style: const TextStyle(
+                                  fontSize: 11, color: Colors.grey),
                             ),
                         ],
                       ),
@@ -294,28 +480,39 @@ class _FamilyList extends StatelessWidget {
                     Expanded(
                       flex: 2,
                       child: codes.isEmpty
-                          ? const Text('—', style: TextStyle(color: Colors.grey))
+                          ? const Text('—',
+                              style: TextStyle(color: Colors.grey))
                           : Wrap(
                               spacing: 6,
                               runSpacing: 4,
                               children: codes
-                                  .map((c) => Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: isDark
-                                              ? Colors.blue.shade900.withOpacity(0.4)
-                                              : Colors.blue.shade50,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
+                                  .map((c) => InkWell(
+                                        onTap: () => onCopy(
                                           c,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontFamily: 'monospace',
+                                          label: 'Скопировано: $c',
+                                        ),
+                                        borderRadius:
+                                            BorderRadius.circular(6),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
                                             color: isDark
-                                                ? Colors.blue.shade200
-                                                : Colors.blue.shade800,
+                                                ? Colors.blue.shade900
+                                                    .withOpacity(0.4)
+                                                : Colors.blue.shade50,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            c,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontFamily: 'monospace',
+                                              color: isDark
+                                                  ? Colors.blue.shade200
+                                                  : Colors.blue.shade800,
+                                            ),
                                           ),
                                         ),
                                       ))
@@ -334,7 +531,9 @@ class _FamilyList extends StatelessWidget {
 
   static String _plural(int n) {
     if (n % 10 == 1 && n % 100 != 11) return '';
-    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) return 'а';
+    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) {
+      return 'а';
+    }
     return 'ов';
   }
 }
