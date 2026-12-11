@@ -193,8 +193,13 @@ def parse_name(name: str, type_: Optional[str]) -> tuple[Optional[str], str, str
         family = f"iMac {size}" if size else "iMac"
         return category, family, _extract_chip(n) or n
 
-    # iPhone: iPhone 17, 17 Pro, 17 Pro Max, 17e, 18 ...
     if low.startswith("iphone"):
+    # Специальные семейства без номера
+        if "duo" in low:
+            return category, "iPhone Duo", n
+        if "air" in low:
+            return category, "iPhone Air", n
+
         m = re.search(r'iphone\s+(\d+)', low)
         family = f"iPhone {m.group(1)}" if m else "iPhone"
         return category, family, n

@@ -14,8 +14,9 @@ import 'screens/for_alice_screen.dart';
 import 'services/api_service.dart';
 import 'services/theme_provider.dart';
 import 'screens/declaration_screen.dart';
-import 'screens/far_east_screen.dart';
+//import 'screens/far_east_screen.dart';
 import 'screens/ai_assistant_screen.dart';
+import 'screens/apple_catalog_screen.dart'; 
 
 void main() {
   runApp(const MyApp());
@@ -88,8 +89,9 @@ class MyApp extends StatelessWidget {
               '/cz-colors': (context) => const CzColorsScreen(),
               '/for-alice': (context) => const ForAliceScreen(),
               '/declaration': (context) => const DeclarationScreen(),
-              '/far-east': (context) => const FarEastScreen(),
+              //'/far-east': (context) => const FarEastScreen(),
               '/ai-assistant': (context) => const AiAssistantScreen(),
+              '/apple-catalog': (context) => const AppleCatalogScreen(),
             },
           );
         },

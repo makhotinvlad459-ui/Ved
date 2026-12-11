@@ -893,4 +893,13 @@ class ApiService {
       throw Exception('Ошибка загрузки новостей: $e');
     }
   }
+
+  Future<Map<String, dynamic>> getAppleCatalog() async {
+  final uri = Uri.parse('$baseUrl/api/v1/apple/catalog');
+  final response = await http.get(uri);
+  if (response.statusCode != 200) {
+    throw Exception('Apple catalog: HTTP ${response.statusCode}');
+  }
+  return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+}
 }
