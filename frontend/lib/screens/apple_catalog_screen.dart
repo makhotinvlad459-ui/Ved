@@ -56,16 +56,9 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
   }
 
   Future<void> _copy(String text, {String? label}) async {
-    // Пытаемся через Clipboard.setData (работает в большинстве случаев)
     try {
       await Clipboard.setData(ClipboardData(text: text));
-    } catch (_) {
-      // Fallback для веба: dart:html navigator.clipboard.writeText
-      // (работает, если Clipboard.setData не сработал)
-      // ignore: avoid_web_libraries_in_flutter
-      // import 'dart:html' as html; — нельзя условно, поэтому используем
-      // пакет universal_html, если он есть, иначе просто показываем SnackBar
-    }
+    } catch (_) {}
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -164,7 +157,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           ),
         ),
       ),
-      // Без SelectionArea — ExpansionTile работает нормально
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
@@ -359,6 +351,9 @@ class _CategoryList extends StatelessWidget {
   }
 }
 
+/// Список семейств БЕЗ ExpansionTile — вместо него карточка с кнопкой
+/// «развернуть/свернуть». Внутри всё — SelectableText, чтобы можно было
+/// выделять мышью и копировать (как в DeclarationScreen).
 class _FamilyList extends StatelessWidget {
   final Map<String, dynamic> families;
   final Set<String> expanded;
@@ -380,7 +375,6 @@ class _FamilyList extends StatelessWidget {
       return const Center(child: Text('В этой категории пока нет моделей'));
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final familyNames = families.keys.toList()..sort();
 
     return ListView.builder(
@@ -390,159 +384,203 @@ class _FamilyList extends StatelessWidget {
         final fam = familyNames[i];
         final variants = (families[fam] as List).cast<Map<String, dynamic>>();
         final isOpen = autoExpand || expanded.contains(fam);
-        final allCodes = variants
-            .expand((v) => (v['model_numbers'] as List?)?.cast<String>() ?? [])
-            .toList();
-
-        return Card(
-          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          color: Theme.of(context).cardColor,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
-            ),
-          ),
-          child: ExpansionTile(
-            key: PageStorageKey(fam),
-            initiallyExpanded: isOpen,
-            onExpansionChanged: (_) => onToggle(fam),
-            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-            childrenPadding:
-                const EdgeInsets.only(left: 16, right: 16, bottom: 12),
-            // Заголовок — обычный Text, чтобы клик раскрывал
-            title: Text(
-              fam,
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-            ),
-            subtitle: Row(
-              children: [
-                Text(
-                  '${variants.length} вариант${_plural(variants.length)}',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                if (allCodes.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  InkWell(
-                    onTap: () => onCopy(
-                      allCodes.join(', '),
-                      label: 'Скопировано ${allCodes.length} номеров',
-                    ),
-                    borderRadius: BorderRadius.circular(6),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 2),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.copy,
-                              size: 12,
-                              color: isDark
-                                  ? Colors.blue.shade300
-                                  : Colors.blue),
-                          const SizedBox(width: 3),
-                          Text(
-                            'все (${allCodes.length})',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isDark
-                                  ? Colors.blue.shade300
-                                  : Colors.blue,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            children: variants.map((v) {
-              final codes =
-                  (v['model_numbers'] as List?)?.cast<String>() ?? [];
-              final variantName = v['variant'] as String? ?? '—';
-              final released = v['released'] as String?;
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Вариант — SelectableText (можно выделить мышью)
-                          SelectableText(variantName,
-                              style: const TextStyle(fontSize: 14)),
-                          if (released != null)
-                            SelectableText(
-                              released,
-                              style: const TextStyle(
-                                  fontSize: 11, color: Colors.grey),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: codes.isEmpty
-                          ? const SelectableText('—',
-                              style: TextStyle(color: Colors.grey))
-                          : Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: codes
-                                  .map((c) => GestureDetector(
-                                        // Тап по чипу — копирует номер
-                                        onTap: () => onCopy(
-                                          c,
-                                          label: 'Скопировано: $c',
-                                        ),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: isDark
-                                                ? Colors.blue.shade900
-                                                    .withOpacity(0.4)
-                                                : Colors.blue.shade50,
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          // Номер модели можно выделить мышью
-                                          child: SelectableText(
-                                            c,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontFamily: 'monospace',
-                                              color: isDark
-                                                  ? Colors.blue.shade200
-                                                  : Colors.blue.shade800,
-                                            ),
-                                          ),
-                                        ),
-                                      ))
-                                  .toList(),
-                            ),
-                    ),
-                  ],
-                ),
-              );
-            }).toList(),
-          ),
+        return _FamilyCard(
+          family: fam,
+          variants: variants,
+          isOpen: isOpen,
+          onToggle: () => onToggle(fam),
+          onCopy: onCopy,
         );
       },
     );
   }
+}
 
-  static String _plural(int n) {
-    if (n % 10 == 1 && n % 100 != 11) return '';
-    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) {
-      return 'а';
-    }
-    return 'ов';
+class _FamilyCard extends StatelessWidget {
+  final String family;
+  final List<Map<String, dynamic>> variants;
+  final bool isOpen;
+  final VoidCallback onToggle;
+  final void Function(String text, {String? label}) onCopy;
+
+  const _FamilyCard({
+    required this.family,
+    required this.variants,
+    required this.isOpen,
+    required this.onToggle,
+    required this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final allCodes = variants
+        .expand((v) => (v['model_numbers'] as List?)?.cast<String>() ?? [])
+        .toList();
+
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      color: Theme.of(context).cardColor,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ============ ЗАГОЛОВОК ============
+          InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    isOpen ? Icons.expand_less : Icons.expand_more,
+                    size: 22,
+                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SelectableText(
+                      family,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                  if (allCodes.isNotEmpty)
+                    InkWell(
+                      onTap: () => onCopy(
+                        allCodes.join(', '),
+                        label: 'Скопировано ${allCodes.length} номеров',
+                      ),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.copy,
+                                size: 14,
+                                color: isDark
+                                    ? Colors.blue.shade300
+                                    : Colors.blue),
+                            const SizedBox(width: 4),
+                            Text(
+                              'все (${allCodes.length})',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: isDark
+                                    ? Colors.blue.shade300
+                                    : Colors.blue,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          // ============ СОДЕРЖИМОЕ (варианты) ============
+          if (isOpen) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: variants.map((v) {
+                  final codes =
+                      (v['model_numbers'] as List?)?.cast<String>() ?? [];
+                  final variantName = v['variant'] as String? ?? '—';
+                  final released = v['released'] as String?;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Выделяется мышью
+                              SelectableText(
+                                variantName,
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              if (released != null)
+                                SelectableText(
+                                  released,
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Colors.grey),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: codes.isEmpty
+                              ? const SelectableText(
+                                  '—',
+                                  style: TextStyle(color: Colors.grey),
+                                )
+                              : Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: codes
+                                      .map((c) => GestureDetector(
+                                            onTap: () => onCopy(
+                                              c,
+                                              label: 'Скопировано: $c',
+                                            ),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: isDark
+                                                    ? Colors.blue.shade900
+                                                        .withOpacity(0.4)
+                                                    : Colors.blue.shade50,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              // Номер модели можно выделить мышью
+                                              child: SelectableText(
+                                                c,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontFamily: 'monospace',
+                                                  color: isDark
+                                                      ? Colors.blue.shade200
+                                                      : Colors.blue.shade800,
+                                                ),
+                                              ),
+                                            ),
+                                          ))
+                                      .toList(),
+                                ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
