@@ -1,7 +1,6 @@
 // frontend/lib/services/api_service.dart
 import 'package:dio/dio.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
+
 
 class ApiService {
   static const String baseUrl = String.fromEnvironment(
@@ -896,12 +895,12 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> getAppleCatalog() async {
-  final uri = Uri.parse('$baseUrl/api/v1/apple/catalog');
-  final response = await http.get(uri);
-  if (response.statusCode != 200) {
-    throw Exception('Apple catalog: HTTP ${response.statusCode}');
+ Future<Map<String, dynamic>> getAppleCatalog() async {
+  try {
+    final response = await _dio.get('/apple/catalog');
+    return response.data as Map<String, dynamic>;
+  } catch (e) {
+    throw Exception('Ошибка загрузки справочника Apple: $e');
   }
-  return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
 }
 }
