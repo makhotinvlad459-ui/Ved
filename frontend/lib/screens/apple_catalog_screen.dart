@@ -157,11 +157,14 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           ),
         ),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? _buildError()
-              : _buildContent(isDark),
+      // === SelectionArea: позволяет выделять мышью через несколько виджетов ===
+      body: SelectionArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? _buildError()
+                : _buildContent(isDark),
+      ),
     );
   }
 
@@ -351,9 +354,9 @@ class _CategoryList extends StatelessWidget {
   }
 }
 
-/// Список семейств БЕЗ ExpansionTile — вместо него карточка с кнопкой
-/// «развернуть/свернуть». Внутри всё — SelectableText, чтобы можно было
-/// выделять мышью и копировать (как в DeclarationScreen).
+/// Список семейств БЕЗ ExpansionTile — карточка с кнопкой «развернуть».
+/// Всё внутри — SelectableText, поэтому SelectionArea на уровне body
+/// позволяет выделять мышью сразу несколько номеров через разные чипы.
 class _FamilyList extends StatelessWidget {
   final Map<String, dynamic> families;
   final Set<String> expanded;
@@ -490,7 +493,7 @@ class _FamilyCard extends StatelessWidget {
               ),
             ),
           ),
-          // ============ СОДЕРЖИМОЕ (варианты) ============
+          // ============ СОДЕРЖИМОЕ ============
           if (isOpen) ...[
             const Divider(height: 1),
             Padding(
@@ -512,7 +515,6 @@ class _FamilyCard extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Выделяется мышью
                               SelectableText(
                                 variantName,
                                 style: const TextStyle(fontSize: 14),
@@ -556,7 +558,9 @@ class _FamilyCard extends StatelessWidget {
                                                 borderRadius:
                                                     BorderRadius.circular(6),
                                               ),
-                                              // Номер модели можно выделить мышью
+                                              // Номер модели — SelectableText,
+                                              // поэтому SelectionArea позволяет
+                                              // выделить несколько через разные чипы
                                               child: SelectableText(
                                                 c,
                                                 style: TextStyle(
