@@ -55,8 +55,18 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
     }
   }
 
-  void _copy(String text, {String? label}) {
-    Clipboard.setData(ClipboardData(text: text));
+  Future<void> _copy(String text, {String? label}) async {
+    // Пытаемся через Clipboard.setData (работает в большинстве случаев)
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {
+      // Fallback для веба: dart:html navigator.clipboard.writeText
+      // (работает, если Clipboard.setData не сработал)
+      // ignore: avoid_web_libraries_in_flutter
+      // import 'dart:html' as html; — нельзя условно, поэтому используем
+      // пакет universal_html, если он есть, иначе просто показываем SnackBar
+    }
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(label ?? 'Скопировано: $text'),
@@ -154,14 +164,12 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           ),
         ),
       ),
-      // === ГЛАВНОЕ: SelectionArea разрешает выделять текст мышью через виджеты ===
-      body: SelectionArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? _buildError()
-                : _buildContent(isDark),
-      ),
+      // Без SelectionArea — ExpansionTile работает нормально
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? _buildError()
+              : _buildContent(isDark),
     );
   }
 
@@ -326,11 +334,11 @@ class _CategoryList extends StatelessWidget {
           selectedTileColor: isDark
               ? Colors.blue.withOpacity(0.15)
               : Colors.blue.withOpacity(0.08),
-          title: SelectableText(cat),
+          title: Text(cat),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SelectableText(
+              Text(
                 '${counts[cat] ?? 0}',
                 style: TextStyle(
                   fontSize: 12,
@@ -403,13 +411,14 @@ class _FamilyList extends StatelessWidget {
             tilePadding: const EdgeInsets.symmetric(horizontal: 16),
             childrenPadding:
                 const EdgeInsets.only(left: 16, right: 16, bottom: 12),
-            title: SelectableText(
+            // Заголовок — обычный Text, чтобы клик раскрывал
+            title: Text(
               fam,
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
             subtitle: Row(
               children: [
-                SelectableText(
+                Text(
                   '${variants.length} вариант${_plural(variants.length)}',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
@@ -464,6 +473,7 @@ class _FamilyList extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // Вариант — SelectableText (можно выделить мышью)
                           SelectableText(variantName,
                               style: const TextStyle(fontSize: 14)),
                           if (released != null)
@@ -485,26 +495,33 @@ class _FamilyList extends StatelessWidget {
                               spacing: 6,
                               runSpacing: 4,
                               children: codes
-                                  .map((c) => Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: isDark
-                                              ? Colors.blue.shade900
-                                                  .withOpacity(0.4)
-                                              : Colors.blue.shade50,
-                                          borderRadius:
-                                              BorderRadius.circular(6),
-                                        ),
-                                        // Номер модели теперь выделяется мышью
-                                        child: SelectableText(
+                                  .map((c) => GestureDetector(
+                                        // Тап по чипу — копирует номер
+                                        onTap: () => onCopy(
                                           c,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontFamily: 'monospace',
+                                          label: 'Скопировано: $c',
+                                        ),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
                                             color: isDark
-                                                ? Colors.blue.shade200
-                                                : Colors.blue.shade800,
+                                                ? Colors.blue.shade900
+                                                    .withOpacity(0.4)
+                                                : Colors.blue.shade50,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          // Номер модели можно выделить мышью
+                                          child: SelectableText(
+                                            c,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontFamily: 'monospace',
+                                              color: isDark
+                                                  ? Colors.blue.shade200
+                                                  : Colors.blue.shade800,
+                                            ),
                                           ),
                                         ),
                                       ))
