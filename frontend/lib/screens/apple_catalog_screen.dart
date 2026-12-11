@@ -1,6 +1,5 @@
 // frontend/lib/screens/apple_catalog_screen.dart
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 
@@ -53,20 +52,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
         _loading = false;
       });
     }
-  }
-
-  Future<void> _copy(String text, {String? label}) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-    } catch (_) {}
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(label ?? 'Скопировано: $text'),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   Map<String, dynamic> _filteredCatalog() {
@@ -157,7 +142,8 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
           ),
         ),
       ),
-      // === SelectionArea: позволяет выделять мышью через несколько виджетов ===
+      // SelectionArea на уровне body — позволяет выделять мышью
+      // любой текст, включая перетягивание через несколько семейств.
       body: SelectionArea(
         child: _loading
             ? const Center(child: CircularProgressIndicator())
@@ -250,7 +236,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
                   _expandedFamilies.add(fam);
                 }
               }),
-              onCopy: _copy,
               autoExpand: _query.isNotEmpty,
             ),
           ),
@@ -292,7 +277,6 @@ class _AppleCatalogScreenState extends State<AppleCatalogScreen> {
                 _expandedFamilies.add(fam);
               }
             }),
-            onCopy: _copy,
             autoExpand: _query.isNotEmpty,
           ),
         ),
@@ -354,21 +338,16 @@ class _CategoryList extends StatelessWidget {
   }
 }
 
-/// Список семейств БЕЗ ExpansionTile — карточка с кнопкой «развернуть».
-/// Всё внутри — SelectableText, поэтому SelectionArea на уровне body
-/// позволяет выделять мышью сразу несколько номеров через разные чипы.
 class _FamilyList extends StatelessWidget {
   final Map<String, dynamic> families;
   final Set<String> expanded;
   final ValueChanged<String> onToggle;
-  final void Function(String text, {String? label}) onCopy;
   final bool autoExpand;
 
   const _FamilyList({
     required this.families,
     required this.expanded,
     required this.onToggle,
-    required this.onCopy,
     this.autoExpand = false,
   });
 
@@ -392,7 +371,6 @@ class _FamilyList extends StatelessWidget {
           variants: variants,
           isOpen: isOpen,
           onToggle: () => onToggle(fam),
-          onCopy: onCopy,
         );
       },
     );
@@ -404,22 +382,17 @@ class _FamilyCard extends StatelessWidget {
   final List<Map<String, dynamic>> variants;
   final bool isOpen;
   final VoidCallback onToggle;
-  final void Function(String text, {String? label}) onCopy;
 
   const _FamilyCard({
     required this.family,
     required this.variants,
     required this.isOpen,
     required this.onToggle,
-    required this.onCopy,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final allCodes = variants
-        .expand((v) => (v['model_numbers'] as List?)?.cast<String>() ?? [])
-        .toList();
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -449,7 +422,7 @@ class _FamilyCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: SelectableText(
+                    child: Text(
                       family,
                       style: const TextStyle(
                         fontWeight: FontWeight.w600,
@@ -457,38 +430,6 @@ class _FamilyCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (allCodes.isNotEmpty)
-                    InkWell(
-                      onTap: () => onCopy(
-                        allCodes.join(', '),
-                        label: 'Скопировано ${allCodes.length} номеров',
-                      ),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.copy,
-                                size: 14,
-                                color: isDark
-                                    ? Colors.blue.shade300
-                                    : Colors.blue),
-                            const SizedBox(width: 4),
-                            Text(
-                              'все (${allCodes.length})',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: isDark
-                                    ? Colors.blue.shade300
-                                    : Colors.blue,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),
@@ -501,10 +442,13 @@ class _FamilyCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: variants.map((v) {
-                  final codes =
-                      (v['model_numbers'] as List?)?.cast<String>() ?? [];
+                  final codes = (v['model_numbers'] as List?)?.cast<String>() ?? [];
                   final variantName = v['variant'] as String? ?? '—';
                   final released = v['released'] as String?;
+                  
+                  // Формируем строку с номерами через запятую
+                  final codesText = codes.isEmpty ? '—' : codes.join(', ');
+
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
@@ -515,12 +459,12 @@ class _FamilyCard extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              SelectableText(
+                              Text(
                                 variantName,
                                 style: const TextStyle(fontSize: 14),
                               ),
                               if (released != null)
-                                SelectableText(
+                                Text(
                                   released,
                                   style: const TextStyle(
                                       fontSize: 11, color: Colors.grey),
@@ -529,52 +473,19 @@ class _FamilyCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 12),
+                        // Обычный текст с номерами, разделенными запятой.
+                        // Благодаря SelectionArea, его можно выделить
+                        // и скопировать прямо в Excel.
                         Expanded(
                           flex: 2,
-                          child: codes.isEmpty
-                              ? const SelectableText(
-                                  '—',
-                                  style: TextStyle(color: Colors.grey),
-                                )
-                              : Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  children: codes
-                                      .map((c) => GestureDetector(
-                                            onTap: () => onCopy(
-                                              c,
-                                              label: 'Скопировано: $c',
-                                            ),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 8,
-                                                      vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: isDark
-                                                    ? Colors.blue.shade900
-                                                        .withOpacity(0.4)
-                                                    : Colors.blue.shade50,
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                              ),
-                                              // Номер модели — SelectableText,
-                                              // поэтому SelectionArea позволяет
-                                              // выделить несколько через разные чипы
-                                              child: SelectableText(
-                                                c,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontFamily: 'monospace',
-                                                  color: isDark
-                                                      ? Colors.blue.shade200
-                                                      : Colors.blue.shade800,
-                                                ),
-                                              ),
-                                            ),
-                                          ))
-                                      .toList(),
-                                ),
+                          child: Text(
+                            codesText,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontFamily: 'monospace',
+                              color: isDark ? Colors.grey.shade300 : Colors.black87,
+                            ),
+                          ),
                         ),
                       ],
                     ),
