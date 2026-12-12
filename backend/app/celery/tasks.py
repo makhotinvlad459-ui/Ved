@@ -966,7 +966,7 @@ def process_tech_spec(session_id: str):
                 return {"status": "completed", "session_id": session_id, "message": "already completed"}
 
             # 1. Tavily — всегда свежий поиск (без кэша)
-            from app.services.spec_fetcher import fetch_product_spec, _pick_image
+            from app.services.spec_fetcher import fetch_product_spec, _pick_image, _extract_og_image
             raws = fetch_product_spec(db, session.product_name)
             if not raws:
                 session.status = "error"
@@ -974,11 +974,31 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 return {"error": "Spec not found", "session_id": session_id}
 
-            # Лучший источник по длине контента (для ссылки и картинки)
+            # Лучший источник по длине контента (для ссылки)
             best_raw = max(raws, key=lambda x: len(x.get("content", "")))
             session.source_url = best_raw["url"]
-            session.image_url = _pick_image(best_raw.get("images", []))
-            
+
+            # Ищем картинку во всех источниках (сначала в лучшем, потом в остальных)
+            image_url = _pick_image(best_raw.get("images", []))
+            if image_url:
+                print(f"   🖼️ Картинка из лучшего источника ({best_raw['level']}): {image_url}")
+            else:
+                for r in raws:
+                    image_url = _pick_image(r.get("images", []))
+                    if image_url:
+                        print(f"   🖼️ Картинка взята из источника {r['level']}: {image_url}")
+                        break
+
+            # Если Tavily не дал картинок, пробуем вытащить og:image
+            if not image_url:
+                for r in raws:
+                    image_url = _extract_og_image(r["url"])
+                    if image_url:
+                        print(f"   🖼️ Картинка (og:image) из {r['level']}: {image_url}")
+                        break
+
+            session.image_url = image_url
+
             # Склеиваем все тексты для LLM
             combined_content = "\n\n---\n\n".join([
                 f"ИСТОЧНИК ({r['level']}): {r['url']}\n{r['content']}" 
