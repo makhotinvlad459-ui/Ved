@@ -979,7 +979,7 @@ def process_tech_spec(session_id: str):
             session.image_url = raw.get("image_url")
             db.commit()
 
-            # 2. LLM → JSON (OpenRouter + DeepSeek)
+            # 2. LLM → JSON (OpenRouter + Structured Outputs)
             import json as _json
             import os as _os
             import re as _re
@@ -988,9 +988,31 @@ def process_tech_spec(session_id: str):
 
             user_content = (raw["content"] or "")[:8000]
 
+            # JSON-схема — OpenRouter принудительно вернёт именно такой JSON
+            json_schema = {
+                "name": "tech_spec",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "Наименование": {"type": "string"},
+                        "Назначение": {"type": "string"},
+                        "Материал": {"type": "string"},
+                        "Ключевые параметры": {"type": "string"},
+                        "Модель/артикул": {"type": "string"},
+                        "Производитель": {"type": "string"},
+                    },
+                    "required": [
+                        "Наименование", "Назначение", "Материал",
+                        "Ключевые параметры", "Модель/артикул", "Производитель",
+                    ],
+                    "additionalProperties": False,
+                },
+            }
+
             try:
                 api_key = _os.environ["OPENROUTER_API_KEY"]
-                model = _os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
+                model = _os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
 
                 resp = _httpx.post(
                     "https://openrouter.ai/api/v1/chat/completions",
@@ -1004,27 +1026,29 @@ def process_tech_spec(session_id: str):
                             {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
                             {"role": "user", "content": user_content},
                         ],
-                        "max_tokens": 1500,
+                        "max_tokens": 2000,
                         "temperature": 0.1,
+                        "response_format": {
+                            "type": "json_schema",
+                            "json_schema": json_schema,
+                        },
                     },
-                    timeout=60.0,
+                    timeout=90.0,
                 )
                 resp.raise_for_status()
-                content = resp.json()["choices"][0]["message"]["content"] or ""
+                data = resp.json()
+                content = (data["choices"][0]["message"].get("content") or "").strip()
+
+                if not content:
+                    raise ValueError("LLM вернул пустой ответ (content=null)")
+
             except Exception as e:
                 session.status = "error"
                 session.errors = f"LLM error (OpenRouter): {e}"
                 db.commit()
                 raise
 
-            # Чистим markdown-обёртки
-            content = content.strip()
-            if content.startswith("```"):
-                content = content.split("```")[1]
-                if content.startswith("json"):
-                    content = content[4:]
-                content = content.strip()
-
+            # С response_format модель обязана вернуть валидный JSON — парсим сразу
             try:
                 structured = _json.loads(content)
             except _json.JSONDecodeError as e:
