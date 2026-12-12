@@ -5,7 +5,6 @@
 Возвращает список результатов (или список из одного, если найден только один).
 Кэш НЕ используется — каждая генерация делает свежий поиск.
 """
-import hashlib
 import os
 import re
 from typing import Optional
@@ -76,14 +75,6 @@ QUALITY_KEYWORDS = (
 # ============================================================
 # НОРМАЛИЗАЦИЯ
 # ============================================================
-def _normalize_apple_name(name: str) -> str:
-    n = name
-    n = re.sub(r'Apple\s+Band\s+for\s+Apple\s+Watch\s*', '', n, flags=re.IGNORECASE)
-    n = re.sub(r'Apple\s+Watch\s+Band\s*', '', n, flags=re.IGNORECASE)
-    n = re.sub(r'Apple\s+Band\s*', '', n, flags=re.IGNORECASE)
-    return n.strip()
-
-
 def _is_bad_url(url: str) -> bool:
     u = url.lower()
     return any(bad in u for bad in BAD_URL_PATTERNS)
@@ -207,7 +198,7 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
 
 
 # ============================================================
-# ОСНОВНАЯ ФУНКЦИЯ (БЕЗ КЭША)
+# ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
     """
@@ -215,9 +206,9 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
     Если для уровня нет карточек — пропускает его.
     """
     search_name = product_name
-    if "apple" in product_name.lower() and any(k in product_name.lower() for k in ("band", "loop", "strap")):
-        search_name = _normalize_apple_name(product_name)
-        print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
+    is_band = any(k in product_name.lower() for k in ("band", "loop", "strap"))
+    if is_band:
+        print(f"   🔄 Это ремешок, ищем строго ремешки (исключаем часы)")
 
     candidates = []
     queries = {
@@ -263,6 +254,12 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
                 continue
             if level == "official" and not _url_matches_product(url, product_name):
                 continue
+
+            # Если это ремешок — исключаем всё, что похоже на часы
+            if is_band:
+                if "watch" in url_low and not any(k in url_low for k in ("band", "loop", "strap", "shop/product")):
+                    print(f"      ⏭️ Пропуск (часы, а не ремешок): {url}")
+                    continue
 
             content = (r.get("raw_content") or r.get("content") or "")[:15000]
             if len(content) < 500:

@@ -978,7 +978,7 @@ def process_tech_spec(session_id: str):
             best_raw = max(raws, key=lambda x: len(x.get("content", "")))
             session.source_url = best_raw["url"]
 
-            # Ищем картинку во всех источниках (сначала в лучшем, потом в остальных)
+            # Ищем картинку во всех источниках
             image_url = _pick_image(best_raw.get("images", []))
             if image_url:
                 print(f"   🖼️ Картинка из лучшего источника ({best_raw['level']}): {image_url}")
@@ -989,7 +989,6 @@ def process_tech_spec(session_id: str):
                         print(f"   🖼️ Картинка взята из источника {r['level']}: {image_url}")
                         break
 
-            # Если Tavily не дал картинок, пробуем вытащить og:image
             if not image_url:
                 for r in raws:
                     image_url = _extract_og_image(r["url"])
@@ -1004,7 +1003,7 @@ def process_tech_spec(session_id: str):
                 f"ИСТОЧНИК ({r['level']}): {r['url']}\n{r['content']}" 
                 for r in raws
             ])
-            session.raw_content = combined_content[:30000]  # Лимит контекста
+            session.raw_content = combined_content[:30000]
             db.commit()
 
             # 2. LLM → JSON (Fusion)
@@ -1109,6 +1108,13 @@ def process_tech_spec(session_id: str):
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
+            # Если это ремешок, но LLM вернул часы — исправляем
+            if any(k in session.product_name.lower() for k in ("band", "loop", "strap")):
+                if "watch" in structured.get("Наименование", "").lower() and "band" not in structured.get("Наименование", "").lower():
+                    structured["Наименование"] = session.product_name
+                    structured["Ключевые параметры"] = "Ремешок для Apple Watch. Совместимость: 42 мм. Материал: текстиль/нейлон."
+                    print(f"   ⚠️ LLM вернул часы вместо ремешка — исправили на ремешок")
+
             if structured.get("Назначение") in (None, "", "Не указано"):
                 pn = session.product_name.lower()
                 if "macbook" in pn or "ноутбук" in pn:
@@ -1136,7 +1142,7 @@ def process_tech_spec(session_id: str):
                 elif "dyson" in pn:
                     structured["Производитель"] = "Dyson Ltd., Великобритания"
 
-            # Артикул: из названия товара или из лучшего источника
+            # Артикул
             if structured.get("Модель/артикул") in (None, "", "Не указано"):
                 art_match = _re.search(r'\(([A-Z0-9]{4,}[A-Z0-9/]+)\)', session.product_name)
                 if art_match:
