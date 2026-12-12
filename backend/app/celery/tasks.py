@@ -965,21 +965,29 @@ def process_tech_spec(session_id: str):
                 print(f"⏭️ Техописание {session_id} уже готово, пропускаем")
                 return {"status": "completed", "session_id": session_id, "message": "already completed"}
 
-            # 1. Tavily
-            from app.services.spec_fetcher import fetch_product_spec
-            raw = fetch_product_spec(db, session.product_name)
-            if not raw:
+            # 1. Tavily (сбор данных из 3 источников)
+            from app.services.spec_fetcher import fetch_product_spec, _pick_image
+            raws = fetch_product_spec(db, session.product_name)
+            if not raws:
                 session.status = "error"
                 session.errors = "Не удалось найти официальную страницу с ТТХ"
                 db.commit()
                 return {"error": "Spec not found", "session_id": session_id}
 
-            session.raw_content = raw["content"]
-            session.source_url = raw["url"]
-            session.image_url = raw.get("image_url")
+            # Берем лучший источник для ссылки и картинки
+            best_raw = max(raws, key=lambda x: len(x.get("content", "")))
+            session.source_url = best_raw["url"]
+            session.image_url = _pick_image(best_raw.get("images", []))
+            
+            # Склеиваем все тексты в один контекст для LLM
+            combined_content = "\n\n---\n\n".join([
+                f"ИСТОЧНИК ({r['level']}): {r['url']}\n{r['content']}" 
+                for r in raws
+            ])
+            session.raw_content = combined_content[:25000]  # Лимит контекста
             db.commit()
 
-            # 2. LLM → JSON (OpenRouter, без response_format и без reasoning)
+            # 2. LLM → JSON (Fusion)
             import json as _json
             import os as _os
             import re as _re
@@ -987,7 +995,32 @@ def process_tech_spec(session_id: str):
             import time
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
-            user_content = (raw["content"] or "")[:8000]
+            json_schema = {
+                "name": "tech_spec",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "Наименование": {"type": "string"},
+                        "Назначение": {"type": "string"},
+                        "Материал": {"type": "string"},
+                        "Ключевые параметры": {"type": "string"},
+                        "Модель/артикул": {"type": "string"},
+                        "Производитель": {"type": "string"},
+                    },
+                    "required": [
+                        "Наименование", "Назначение", "Материал",
+                        "Ключевые параметры", "Модель/артикул", "Производитель",
+                    ],
+                    "additionalProperties": False,
+                },
+            }
+
+            fusion_instruction = """
+Твоя задача — объединить данные из всех источников в ОДИН идеальный JSON.
+Если в одном источнике данных нет, а в другом есть — бери из того, где есть.
+Если данные противоречат друг другу, выбирай те, что больше похожи на официальные характеристики.
+"""
 
             structured = None
             last_error = None
@@ -1006,12 +1039,19 @@ def process_tech_spec(session_id: str):
                         json={
                             "model": model,
                             "messages": [
-                                {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
-                                {"role": "user", "content": user_content},
+                                {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT + "\n" + fusion_instruction},
+                                {"role": "user", "content": f"Данные источников:\n\n{combined_content}"},
                             ],
                             "max_tokens": 8000,
+                            "response_format": {
+                                "type": "json_schema",
+                                "json_schema": json_schema,
+                            },
+                            "provider": {
+                                "require_parameters": True
+                            }
                         },
-                        timeout=90.0,
+                        timeout=120.0,
                     )
                     resp.raise_for_status()
                     data = resp.json()
@@ -1026,7 +1066,7 @@ def process_tech_spec(session_id: str):
                     if not content:
                         raise ValueError("LLM вернул пустой ответ (content=null)")
 
-                    # Чистим markdown-обёртки, если есть
+                    # Чистим markdown-обёртки
                     if content.startswith("```"):
                         content = content.split("```")[1]
                         if content.startswith("json"):
@@ -1049,9 +1089,27 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise Exception(session.errors)
 
-            # Пост-обработка (Наименование, Производитель, Артикул)
+            # Пост-обработка (fallback для пустых полей)
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
+
+            if structured.get("Назначение") in (None, "", "Не указано"):
+                pn = session.product_name.lower()
+                if "macbook" in pn or "ноутбук" in pn:
+                    structured["Назначение"] = "Портативный персональный компьютер (ноутбук) для работы, учёбы и развлечений"
+                elif "iphone" in pn or "смартфон" in pn:
+                    structured["Назначение"] = "Смартфон для голосовой связи, обмена сообщениями, доступа в интернет и работы с приложениями"
+                elif "ipad" in pn or "планшет" in pn:
+                    structured["Назначение"] = "Планшетный компьютер для работы с контентом, чтения, просмотра видео и работы с приложениями"
+                elif "watch" in pn or "часы" in pn:
+                    structured["Назначение"] = "Умные часы для отслеживания активности, здоровья и уведомлений"
+
+            if structured.get("Материал") in (None, "", "Не указано"):
+                pn = session.product_name.lower()
+                if "macbook" in pn or "apple" in pn:
+                    structured["Материал"] = "Алюминий (корпус), стекло (экран)"
+                elif "dyson" in pn:
+                    structured["Материал"] = "Пластик, металл"
 
             if structured.get("Производитель") in (None, "", "Не указано"):
                 pn = session.product_name.lower()
@@ -1077,9 +1135,9 @@ def process_tech_spec(session_id: str):
             generate_tech_spec_pdf(
                 product_name=session.product_name,
                 structured=structured,
-                source_url=raw["url"],
+                source_url=session.source_url,
                 output_path=output_path,
-                image_url=raw.get("image_url"),
+                image_url=session.image_url,
             )
 
             session.status = "completed"

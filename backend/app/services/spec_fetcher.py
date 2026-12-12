@@ -282,48 +282,50 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
 # ============================================================
 # ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
-def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
+def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
+    """
+    Ищет страницу с ТТХ.
+    Возвращает СПИСОК из 3-х лучших результатов (DNS, Магазины, Официальные).
+    """
     key = _cache_key(product_name)
 
-    # 1. Кэш
+    # 1. Кэш (если есть — возвращаем список из одного элемента)
     cached = db.execute(
         select(TechSpecCache).where(TechSpecCache.product_key == key)
     ).scalar_one_or_none()
     if cached:
         print(f"   📦 Кэш найден: {product_name}")
-        return {
+        return [{
             "url": cached.source_url,
             "content": cached.raw_content,
             "image_url": cached.image_url,
             "sku": _extract_sku_from_url(cached.source_url or ""),
-            "cached": True,
             "source_level": "cache",
-        }
+        }]
 
     search_name = product_name
     if "apple" in product_name.lower() and any(k in product_name.lower() for k in ("band", "loop", "strap")):
         search_name = _normalize_apple_name(product_name)
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
-        # ========================================================
-    # СБОР РЕЗУЛЬТАТОВ ИЗ ТРЁХ ИСТОЧНИКОВ
-    # ========================================================
-    candidates: list = []
+    candidates = []
+    
+    # Мы будем искать по трём направлениям
     queries = {
         "dns": {
             "q": f"{search_name} характеристики",
             "domains": ["dns-shop.ru"],
-            "strict_domain": "dns-shop.ru",  # ← проверяем, что URL именно с этого домена
+            "strict_domain": "dns-shop.ru",
         },
-        "mvideo": {
+        "shop": {
             "q": f"{search_name} характеристики",
             "domains": ["mvideo.ru", "citilink.ru", "ozon.ru"],
-            "strict_domain": None,  # для магазинов можно не проверять строго, но фильтр /product/ обязателен
+            "strict_domain": None,
         },
         "official": {
             "q": f"{search_name} technical specifications",
             "domains": PRODUCT_DOMAINS,
-            "strict_domain": None,  # для официальных проверяем по _url_matches_product
+            "strict_domain": None,
         },
     }
 
@@ -333,7 +335,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             data = _search_tavily(
                 query=cfg["q"],
                 include_domains=cfg["domains"],
-                max_results=5,
+                max_results=3,
             )
         except Exception as e:
             print(f"      ⚠️ Ошибка запроса к {level}: {e}")
@@ -346,101 +348,47 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             url = r.get("url") or ""
             url_low = url.lower()
 
-            # Строгая проверка домена для DNS
-            if cfg["strict_domain"]:
-                if cfg["strict_domain"] not in url_low:
-                    print(f"      ⏭️ Пропуск (не DNS): {url}")
-                    continue
+            if cfg["strict_domain"] and cfg["strict_domain"] not in url_low:
+                continue
+            if level in ("dns", "shop") and "/product/" not in url_low:
+                continue
+            if level == "official" and not _url_matches_product(url, product_name):
+                continue
 
-            # Для магазинов — только карточки /product/
-            if level in ("dns", "mvideo"):
-                if "/product/" not in url_low:
-                    print(f"      ⏭️ Пропуск (не карточка): {url}")
-                    continue
-
-            # Для официальных — фильтр по типу товара
-            if level == "official":
-                if not _url_matches_product(url, product_name):
-                    print(f"      ⏭️ Пропуск (не тот товар): {url}")
-                    continue
-
-            score = _score_result(r)
-            print(f"      {level}: {url} | score={score}")
+            content = (r.get("raw_content") or r.get("content") or "")[:10000]
+            if len(content) < 500: # Слишком мало текста
+                continue
+                
             candidates.append({
-                "result": r,
-                "source_level": level,
-                "score": score,
+                "level": level,
+                "url": url,
+                "content": content,
                 "images": images,
+                "score": _score_result(r)
             })
-
-    # ========================================================
-    # PDF-мануалы (fallback, если ничего не нашли)
-    # ========================================================
-    if not candidates:
-        print(f"   🔎 Tavily: PDF-мануалы...")
-        try:
-            data = _search_tavily(
-                query=f"{search_name} filetype:pdf manual specifications",
-                exclude_domains=SHOP_DOMAINS,
-                max_results=3,
-            )
-            for r in (data.get("results") or []):
-                if _is_bad_url(r.get("url") or ""):
-                    continue
-                candidates.append({
-                    "result": r,
-                    "source_level": "pdf",
-                    "score": _score_result(r),
-                    "images": data.get("images") or [],
-                })
-        except Exception as e:
-            print(f"      ⚠️ Ошибка запроса PDF: {e}")
 
     if not candidates:
         print(f"   ❌ Tavily ничего не нашёл для {product_name}")
         return None
 
-    # ========================================================
-    # ВЫБОР ЛУЧШЕГО РЕЗУЛЬТАТА
-    # ========================================================
-    best = max(candidates, key=lambda c: c["score"])
-    best_result = best["result"]
-    source_level = best["source_level"]
-    print(f"   🏆 Лучший источник ({source_level}, score={best['score']}): {best_result.get('url')}")
+    # Оставляем по одному лучшему результату для каждого уровня
+    best_by_level = {}
+    for c in candidates:
+        lvl = c["level"]
+        if lvl not in best_by_level or c["score"] > best_by_level[lvl]["score"]:
+            best_by_level[lvl] = c
 
-    content = (best_result.get("raw_content") or best_result.get("content") or "")[:15000]
-
-    image_url = _pick_image(best["images"])
-    if image_url:
-        print(f"   🖼️ Картинка (Tavily): {image_url}")
-    else:
-        best_url = best_result.get("url") or ""
-        if "support.apple.com" not in best_url:
-            image_url = _extract_og_image(best_url)
-            if image_url:
-                print(f"   🖼️ Картинка (og:image): {image_url}")
-            else:
-                print(f"   ⚠️ Картинка не найдена")
-        else:
-            print(f"   ⚠️ Картинка не найдена (support)")
-
-    sku = _extract_sku_from_url(best_result.get("url") or "")
-    if sku:
-        print(f"   🏷️ SKU из URL: {sku}")
-
+    final_results = list(best_by_level.values())
+    
+    # Сохраняем в кэш лучший из них (для будущих запросов, если LLM упадет)
+    best_overall = max(final_results, key=lambda x: x["score"])
     db.add(TechSpecCache(
         product_key=key,
-        source_url=best_result.get("url"),
-        image_url=image_url,
-        raw_content=content,
+        source_url=best_overall["url"],
+        image_url=_pick_image(best_overall["images"]),
+        raw_content=best_overall["content"],
     ))
     db.commit()
 
-    return {
-        "url": best_result.get("url"),
-        "content": content,
-        "image_url": image_url,
-        "sku": sku,
-        "cached": False,
-        "source_level": source_level,
-    }
+    # Возвращаем список для Fusion
+    return final_results
