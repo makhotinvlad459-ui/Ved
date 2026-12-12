@@ -943,7 +943,7 @@ def sync_apple_models_task():
     finally:
         engine.dispose()
 
-# ============================================================
+## ============================================================
 # process_tech_spec
 # ============================================================
 @celery_app.task(name="process_tech_spec")
@@ -1025,8 +1025,8 @@ def process_tech_spec(session_id: str):
                             {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
                             {"role": "user", "content": user_content},
                         ],
-                        "max_tokens": 2000,
-                        "reasoning": {"enabled": False},
+                        "max_tokens": 3000,  # Увеличили запас
+                        "reasoning": {"enabled": False},  # Отключаем размышления
                         "response_format": {
                             "type": "json_schema",
                             "json_schema": json_schema,
@@ -1039,7 +1039,17 @@ def process_tech_spec(session_id: str):
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                content = (data["choices"][0]["message"].get("content") or "").strip()
+                
+                choice = data["choices"][0]
+                finish_reason = choice.get("finish_reason")
+                content = (choice["message"].get("content") or "").strip()
+
+                # ⚠️ ВАЖНО: проверяем, не оборвался ли ответ
+                if finish_reason == "length":
+                    raise ValueError(
+                        f"LLM оборвал ответ на лимите токенов (max_tokens=3000). "
+                        f"Попробуйте увеличить max_tokens или сократить текст."
+                    )
 
                 if not content:
                     raise ValueError("LLM вернул пустой ответ (content=null)")
@@ -1050,6 +1060,7 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise
 
+            # Парсим JSON
             try:
                 structured = _json.loads(content)
             except _json.JSONDecodeError as e:
