@@ -986,7 +986,7 @@ def process_tech_spec(session_id: str):
             import httpx as _httpx
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
-            user_content = (raw["content"] or "")[:8000]  # обрезаем, чтобы не платить за лишнее
+            user_content = (raw["content"] or "")[:8000]
 
             try:
                 api_key = _os.environ["OPENROUTER_API_KEY"]
@@ -1032,6 +1032,32 @@ def process_tech_spec(session_id: str):
                 session.errors = f"LLM вернул невалидный JSON: {e}. Ответ: {content[:300]}"
                 db.commit()
                 raise
+
+            # === Пост-обработка: Наименование ===
+            if structured.get("Наименование") in (None, "", "Не указано"):
+                structured["Наименование"] = session.product_name
+
+            # === Пост-обработка: Производитель по бренду ===
+            if structured.get("Производитель") in (None, "", "Не указано"):
+                pn = session.product_name.lower()
+                if "apple" in pn:
+                    structured["Производитель"] = "Apple Inc., США"
+                elif "samsung" in pn:
+                    structured["Производитель"] = "Samsung Electronics, Южная Корея"
+                elif "dyson" in pn:
+                    structured["Производитель"] = "Dyson Ltd., Великобритания"
+                elif "lenovo" in pn:
+                    structured["Производитель"] = "Lenovo Group, Китай"
+                elif "xiaomi" in pn:
+                    structured["Производитель"] = "Xiaomi Corporation, Китай"
+                elif "huawei" in pn:
+                    structured["Производитель"] = "Huawei Technologies, Китай"
+                elif "sony" in pn:
+                    structured["Производитель"] = "Sony Corporation, Япония"
+                elif "google" in pn:
+                    structured["Производитель"] = "Google LLC, США"
+                elif "microsoft" in pn:
+                    structured["Производитель"] = "Microsoft Corporation, США"
 
             # === Пост-обработка: артикул из URL, если LLM не нашёл ===
             if raw.get("sku") and structured.get("Модель/артикул") in (None, "", "Не указано"):

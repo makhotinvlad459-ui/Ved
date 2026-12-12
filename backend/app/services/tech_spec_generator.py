@@ -20,9 +20,6 @@ from reportlab.platypus import (
 )
 
 
-# ------------------------------------------------------------
-# Шрифты с кириллицей
-# ------------------------------------------------------------
 _FONT_CANDIDATES = [
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -43,7 +40,6 @@ for regular, bold in _FONT_CANDIDATES:
         break
 
 
-# Порядок полей в таблице
 FIELD_ORDER = [
     "Наименование",
     "Назначение",
@@ -54,14 +50,7 @@ FIELD_ORDER = [
 ]
 
 
-# ------------------------------------------------------------
-# Скачивание картинки
-# ------------------------------------------------------------
 def _download_image(url: str, timeout: float = 15.0) -> Optional[io.BytesIO]:
-    """
-    Скачивает картинку, конвертирует в PNG (если нужно) и возвращает BytesIO.
-    Поддерживает JPEG/PNG/WebP через Pillow.
-    """
     if not url:
         return None
     try:
@@ -86,9 +75,6 @@ def _download_image(url: str, timeout: float = 15.0) -> Optional[io.BytesIO]:
         return None
 
 
-# ------------------------------------------------------------
-# Генерация PDF
-# ------------------------------------------------------------
 def generate_tech_spec_pdf(
     product_name: str,
     structured: dict,
@@ -127,12 +113,10 @@ def generate_tech_spec_pdf(
 
     story = []
 
-    # Заголовок
     story.append(Paragraph("ТЕХНИЧЕСКОЕ ОПИСАНИЕ ТОВАРА", title_style))
     story.append(Paragraph(product_name, subtitle_style))
     story.append(Spacer(1, 6 * mm))
 
-    # Фото
     if image_url:
         img_buf = _download_image(image_url)
         if img_buf:
@@ -145,7 +129,6 @@ def generate_tech_spec_pdf(
             except Exception as e:
                 print(f"⚠️ Не удалось вставить картинку в PDF: {e}")
 
-    # Таблица полей (сначала FIELD_ORDER, потом остальные)
     rows = []
     for key in FIELD_ORDER:
         if key in structured:
@@ -172,7 +155,6 @@ def generate_tech_spec_pdf(
     ]))
     story.append(table)
 
-    # Источник
     story.append(Spacer(1, 10 * mm))
     story.append(Paragraph(
         f"Источник данных: <link href='{source_url}'>{source_url}</link>",

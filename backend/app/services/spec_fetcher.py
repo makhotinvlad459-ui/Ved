@@ -1,15 +1,17 @@
 # backend/app/services/spec_fetcher.py
 """
 Сервис поиска официальных технических характеристик через Tavily.
-Трёхуровневый поиск:
-  1. Официальные сайты производителей (apple.com, samsung.com, ...)
-  2. PDF-мануалы (filetype:pdf, исключая магазины)
-  3. Магазины (dns-shop.ru, citilink.ru, ...) — fallback
+Четырёхуровневый поиск:
+  1. www.apple.com / apple.com / samsung.com и др. — страницы продуктов с фото
+  2. support.apple.com — ТТХ без фото (fallback)
+  3. PDF-мануалы (filetype:pdf, исключая магазины)
+  4. Магазины (dns-shop.ru и др.) — последний fallback
 
 Дополнительно:
-  - include_raw_content=True — полный текст страницы (а не сниппет)
-  - og:image — если Tavily не вернул картинку
+  - include_raw_content=True — полный текст страницы
+  - og:image — если Tavily не вернул картинку (только для страниц продуктов)
   - SKU из URL (для apple.com/.../mk854fe/a/...)
+  - Фильтр URL по типу товара (ремешок / часы / ноутбук / iPhone)
   - Кэш в БД
 """
 import hashlib
@@ -29,24 +31,42 @@ TAVILY_URL = "https://api.tavily.com/search"
 # ============================================================
 # ДОМЕНЫ
 # ============================================================
-OFFICIAL_DOMAINS = [
+PRODUCT_DOMAINS = [
+    "www.apple.com",
     "apple.com",
     "samsung.com",
+    "www.samsung.com",
     "dyson.com",
+    "www.dyson.com",
     "ray-ban.com",
+    "www.ray-ban.com",
     "meta.com",
+    "www.meta.com",
     "lenovo.com",
+    "www.lenovo.com",
     "hp.com",
+    "www.hp.com",
     "dell.com",
+    "www.dell.com",
     "asus.com",
+    "www.asus.com",
     "acer.com",
+    "www.acer.com",
     "sony.com",
+    "www.sony.com",
     "xiaomi.com",
+    "www.mi.com",
     "huawei.com",
+    "www.huawei.com",
     "google.com",
-    "microsoft.com",
-    "beatsbydre.com",
     "store.google.com",
+    "microsoft.com",
+    "www.microsoft.com",
+    "beatsbydre.com",
+]
+
+SUPPORT_DOMAINS = [
+    "support.apple.com",
 ]
 
 SHOP_DOMAINS = [
@@ -77,6 +97,38 @@ def _cache_key(name: str) -> str:
 
 
 # ============================================================
+# ФИЛЬТР URL ПО ТИПУ ТОВАРА
+# ============================================================
+def _url_matches_product(url: str, product_name: str) -> bool:
+    """Проверяет, что URL соответствует типу товара."""
+    u = url.lower()
+    p = product_name.lower()
+
+    # Ремешки
+    if any(k in p for k in ("band", "loop", "strap")):
+        return any(k in u for k in ("band", "loop", "strap", "shop/product"))
+
+    # Часы (не ремешки)
+    if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
+        return "watch-series" in u or "apple-watch" in u or "/watch/" in u
+
+    # Ноутбуки
+    if "macbook" in p:
+        return "macbook" in u
+
+    # iPhone
+    if "iphone" in p:
+        return "iphone" in u
+
+    # iPad
+    if "ipad" in p:
+        return "ipad" in u
+
+    # По умолчанию — не фильтруем
+    return True
+
+
+# ============================================================
 # TAVILY
 # ============================================================
 def _search_tavily(
@@ -95,7 +147,7 @@ def _search_tavily(
         "search_depth": "advanced",
         "include_images": True,
         "include_image_descriptions": True,
-        "include_raw_content": True,   # полный текст страницы
+        "include_raw_content": True,
         "max_results": max_results,
     }
     if include_domains:
@@ -179,11 +231,9 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
     """
     if not url:
         return None
-    # apple.com/au/shop/product/mk854fe/a/42-mm-...
     m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
     if m:
         return m.group(1).upper() + "/A"
-    # общий случай: /xxxxxx/a/ — 6-8 символов
     m = re.search(r'/([a-z]{2,3}\d{3,5}[a-z]{0,2})/a/', url, re.IGNORECASE)
     if m:
         return m.group(1).upper() + "/A"
@@ -218,18 +268,31 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             "source_level": "cache",
         }
 
-    # 2. Трёхуровневый поиск
-    print(f"   🔎 Tavily (1/3): официальные сайты...")
+    # 2. Уровень 1: страницы продуктов (с фото)
+    print(f"   🔎 Tavily (1/4): страницы продуктов...")
     data = _search_tavily(
         query=f"{product_name} technical specifications",
-        include_domains=OFFICIAL_DOMAINS,
-        max_results=3,
+        include_domains=PRODUCT_DOMAINS,
+        max_results=5,
     )
     results = data.get("results") or []
+    results = [r for r in results if _url_matches_product(r.get("url", ""), product_name)]
     source_level = "official"
 
+    # 3. Уровень 2: support.apple.com (без фото, но с ТТХ)
     if not results:
-        print(f"   🔎 Tavily (2/3): PDF-мануалы...")
+        print(f"   🔎 Tavily (2/4): support.apple.com...")
+        data = _search_tavily(
+            query=f"{product_name} technical specifications",
+            include_domains=SUPPORT_DOMAINS,
+            max_results=3,
+        )
+        results = data.get("results") or []
+        source_level = "support"
+
+    # 4. Уровень 3: PDF-мануалы
+    if not results:
+        print(f"   🔎 Tavily (3/4): PDF-мануалы...")
         data = _search_tavily(
             query=f"{product_name} filetype:pdf manual specifications",
             exclude_domains=SHOP_DOMAINS,
@@ -238,8 +301,9 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         results = data.get("results") or []
         source_level = "pdf"
 
+    # 5. Уровень 4: магазины
     if not results:
-        print(f"   🔎 Tavily (3/3): магазины (fallback)...")
+        print(f"   🔎 Tavily (4/4): магазины...")
         data = _search_tavily(
             query=f"{product_name} характеристики",
             include_domains=SHOP_DOMAINS,
@@ -255,26 +319,30 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
     best = max(results, key=lambda r: r.get("score", 0))
     print(f"   ✅ Источник ({source_level}): {best.get('url')}")
 
-    # Полный текст страницы, если есть; иначе — сниппет
     content = (best.get("raw_content") or best.get("content") or "")[:15000]
 
-    # Картинка: сначала Tavily images, потом og:image
+    # Картинка
     image_url = _pick_image(data.get("images") or [])
     if image_url:
         print(f"   🖼️ Картинка (Tavily): {image_url}")
     else:
-        image_url = _extract_og_image(best.get("url"))
-        if image_url:
-            print(f"   🖼️ Картинка (og:image): {image_url}")
+        # og:image только для страниц продуктов, не для support
+        best_url = best.get("url") or ""
+        if "support.apple.com" not in best_url:
+            image_url = _extract_og_image(best_url)
+            if image_url:
+                print(f"   🖼️ Картинка (og:image): {image_url}")
+            else:
+                print(f"   ⚠️ Картинка не найдена")
         else:
-            print(f"   ⚠️ Картинка не найдена")
+            print(f"   ⚠️ Картинка не найдена (support-страница)")
 
-    # SKU из URL (для Apple и подобных)
+    # SKU из URL
     sku = _extract_sku_from_url(best.get("url") or "")
     if sku:
         print(f"   🏷️ SKU из URL: {sku}")
 
-    # 3. Сохраняем в кэш
+    # 6. Сохраняем в кэш
     db.add(TechSpecCache(
         product_key=key,
         source_url=best.get("url"),
