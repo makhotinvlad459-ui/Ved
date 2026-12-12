@@ -1033,7 +1033,7 @@ def process_tech_spec(session_id: str):
                             ],
                             "max_tokens": 8000,
                             # Отключаем мышление (официальный способ для Haiku 5.5)
-                            "reasoning": {"enabled": False},
+                            ##{"enabled": False},
                             "response_format": {
                                 "type": "json_schema",
                                 "json_schema": json_schema,
