@@ -979,7 +979,7 @@ def process_tech_spec(session_id: str):
             session.image_url = raw.get("image_url")
             db.commit()
 
-            # 2. LLM → JSON (OpenRouter + Structured Outputs + Retry)
+            # 2. LLM → JSON (OpenRouter, без response_format и без reasoning)
             import json as _json
             import os as _os
             import re as _re
@@ -989,34 +989,13 @@ def process_tech_spec(session_id: str):
 
             user_content = (raw["content"] or "")[:8000]
 
-            json_schema = {
-                "name": "tech_spec",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "Наименование": {"type": "string"},
-                        "Назначение": {"type": "string"},
-                        "Материал": {"type": "string"},
-                        "Ключевые параметры": {"type": "string"},
-                        "Модель/артикул": {"type": "string"},
-                        "Производитель": {"type": "string"},
-                    },
-                    "required": [
-                        "Наименование", "Назначение", "Материал",
-                        "Ключевые параметры", "Модель/артикул", "Производитель",
-                    ],
-                    "additionalProperties": False,
-                },
-            }
-
             structured = None
             last_error = None
 
             for attempt in range(1, 3):
                 try:
                     api_key = _os.environ["OPENROUTER_API_KEY"]
-                    model = _os.environ.get("OPENROUTER_MODEL", "google/gemini-3.8-flash")
+                    model = _os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
 
                     resp = _httpx.post(
                         "https://openrouter.ai/api/v1/chat/completions",
@@ -1031,7 +1010,6 @@ def process_tech_spec(session_id: str):
                                 {"role": "user", "content": user_content},
                             ],
                             "max_tokens": 8000,
-                            
                         },
                         timeout=90.0,
                     )
@@ -1047,6 +1025,13 @@ def process_tech_spec(session_id: str):
 
                     if not content:
                         raise ValueError("LLM вернул пустой ответ (content=null)")
+
+                    # Чистим markdown-обёртки, если есть
+                    if content.startswith("```"):
+                        content = content.split("```")[1]
+                        if content.startswith("json"):
+                            content = content[4:]
+                        content = content.strip()
 
                     structured = _json.loads(content)
                     print(f"   ✅ LLM ответил успешно (попытка {attempt})")
@@ -1064,7 +1049,7 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise Exception(session.errors)
 
-            # Пост-обработка
+            # Пост-обработка (Наименование, Производитель, Артикул)
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
