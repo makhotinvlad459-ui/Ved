@@ -340,15 +340,3 @@ class TechSpecSession(Base):
 
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, onupdate=func.now())
-
-
-class TechSpecCache(Base):
-    """Кэш результатов Tavily, чтобы не тратить кредиты на повторные запросы."""
-    __tablename__ = "tech_spec_cache"
-
-    id = Column(Integer, primary_key=True, index=True)
-    product_key = Column(String(64), unique=True, nullable=False, index=True)
-    source_url = Column(String(1000))
-    image_url = Column(String(1000))
-    raw_content = Column(Text)
-    created_at = Column(DateTime, server_default=func.now())
