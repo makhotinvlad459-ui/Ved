@@ -305,22 +305,25 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         search_name = _normalize_apple_name(product_name)
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
-    # ========================================================
+        # ========================================================
     # СБОР РЕЗУЛЬТАТОВ ИЗ ТРЁХ ИСТОЧНИКОВ
     # ========================================================
-    candidates: list = []  # список (result, source_level, images)
+    candidates: list = []
     queries = {
         "dns": {
             "q": f"{search_name} характеристики",
             "domains": ["dns-shop.ru"],
+            "strict_domain": "dns-shop.ru",  # ← проверяем, что URL именно с этого домена
         },
         "mvideo": {
             "q": f"{search_name} характеристики",
             "domains": ["mvideo.ru", "citilink.ru", "ozon.ru"],
+            "strict_domain": None,  # для магазинов можно не проверять строго, но фильтр /product/ обязателен
         },
         "official": {
             "q": f"{search_name} technical specifications",
             "domains": PRODUCT_DOMAINS,
+            "strict_domain": None,  # для официальных проверяем по _url_matches_product
         },
     }
 
@@ -340,17 +343,29 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         images = data.get("images") or []
 
         for r in results:
-            # Фильтр: для магазинов берём только карточки товаров (/product/)
-            if level in ("dns", "mvideo"):
-                if "/product/" not in (r.get("url") or ""):
+            url = r.get("url") or ""
+            url_low = url.lower()
+
+            # Строгая проверка домена для DNS
+            if cfg["strict_domain"]:
+                if cfg["strict_domain"] not in url_low:
+                    print(f"      ⏭️ Пропуск (не DNS): {url}")
                     continue
-            # Для официальных сайтов — фильтр по типу товара
+
+            # Для магазинов — только карточки /product/
+            if level in ("dns", "mvideo"):
+                if "/product/" not in url_low:
+                    print(f"      ⏭️ Пропуск (не карточка): {url}")
+                    continue
+
+            # Для официальных — фильтр по типу товара
             if level == "official":
-                if not _url_matches_product(r.get("url", ""), product_name):
+                if not _url_matches_product(url, product_name):
+                    print(f"      ⏭️ Пропуск (не тот товар): {url}")
                     continue
 
             score = _score_result(r)
-            print(f"      {level}: {r.get('url')} | score={score}")
+            print(f"      {level}: {url} | score={score}")
             candidates.append({
                 "result": r,
                 "source_level": level,
