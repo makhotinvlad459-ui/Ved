@@ -943,7 +943,7 @@ def sync_apple_models_task():
     finally:
         engine.dispose()
 
-## ============================================================
+# ============================================================
 # process_tech_spec
 # ============================================================
 @celery_app.task(name="process_tech_spec")
@@ -980,18 +980,19 @@ def process_tech_spec(session_id: str):
             db.commit()
 
             # 2. LLM → JSON
+            import asyncio
             import json as _json
             from app.services.ai.client import groq_chat
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
             try:
-                resp = groq_chat(
+                resp = asyncio.run(groq_chat(
                     messages=[
                         {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
                         {"role": "user", "content": raw["content"] or ""},
                     ],
                     tools=None,
-                )
+                ))
                 content = resp["choices"][0]["message"]["content"] or ""
             except Exception as e:
                 session.status = "error"
