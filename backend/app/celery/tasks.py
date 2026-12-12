@@ -979,28 +979,45 @@ def process_tech_spec(session_id: str):
             session.image_url = raw.get("image_url")
             db.commit()
 
-            # 2. LLM → JSON
-            import asyncio
+            # 2. LLM → JSON (OpenRouter + DeepSeek)
             import json as _json
+            import os as _os
             import re as _re
-            from app.services.ai.client import groq_chat
+            import httpx as _httpx
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
+            user_content = (raw["content"] or "")[:8000]  # обрезаем, чтобы не платить за лишнее
+
             try:
-                resp = asyncio.run(groq_chat(
-                    messages=[
-                        {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
-                        {"role": "user", "content": raw["content"] or ""},
-                    ],
-                    tools=None,
-                ))
-                content = resp["choices"][0]["message"]["content"] or ""
+                api_key = _os.environ["OPENROUTER_API_KEY"]
+                model = _os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
+
+                resp = _httpx.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
+                            {"role": "user", "content": user_content},
+                        ],
+                        "max_tokens": 1500,
+                        "temperature": 0.1,
+                    },
+                    timeout=60.0,
+                )
+                resp.raise_for_status()
+                content = resp.json()["choices"][0]["message"]["content"] or ""
             except Exception as e:
                 session.status = "error"
-                session.errors = f"LLM error: {e}"
+                session.errors = f"LLM error (OpenRouter): {e}"
                 db.commit()
                 raise
 
+            # Чистим markdown-обёртки
             content = content.strip()
             if content.startswith("```"):
                 content = content.split("```")[1]
