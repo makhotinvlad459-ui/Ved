@@ -1,16 +1,17 @@
 # backend/app/services/spec_fetcher.py
 """
 Сервис поиска технических характеристик через Tavily.
-Приоритет:
-  1. DNS-shop.ru (и другие магазины) — ВСЕГДА первый шаг.
-  2. Официальные страницы производителей (apple.com, samsung.com и т.д.)
-  3. Официальные страницы поддержки (support.apple.com)
-  4. PDF-мануалы
+
+Логика:
+  1. Параллельно опрашиваем 3 источника: DNS, М.Видео (и другие магазины), официальный сайт.
+  2. Для каждого результата считаем "очки качества" (длина контента, наличие ключевых слов).
+  3. Берём результат с максимальными очками.
+  4. Fallback: PDF-мануалы, если ничего не нашли.
 
 Дополнительно:
   - Нормализация названий Apple (ремешки)
-  - Фильтр URL: отсекаем страницы "buy", "shop/buy", "liquid-retina"
-  - Извлечение og:image и SKU
+  - Фильтр плохих URL (buy, catalog, blog, liquid-retina)
+  - Извлечение og:image и SKU из URL
   - Кэш в БД
 """
 import hashlib
@@ -84,7 +85,19 @@ BAD_IMAGE_WORDS = (
     "arrow", "badge", "label", "sticker",
 )
 
-BAD_URL_PATTERNS = ("/buy-", "/shop/buy", "liquid-retina", "display/specs", "configure")
+BAD_URL_PATTERNS = (
+    "/buy-", "/shop/buy", "liquid-retina", "display/specs",
+    "configure", "/tags/", "/blog/", "/news/", "/catalog/",
+    "obzory", "/recipe/",
+)
+
+# Ключевые слова, наличие которых в тексте повышает "качество" ТТХ
+QUALITY_KEYWORDS = (
+    "процессор", "память", "ssd", "экран", "дисплей", "аккумулятор",
+    "батарея", "камера", "вес", "размер", "разрешение", "ггц", "гб",
+    "дюйм", "пиксел", "материал", "корпус", "порт", "wi-fi", "bluetooth",
+    "оперативная", "накопитель", "чип", "ядер", "gpu", "cpu",
+)
 
 
 # ============================================================
@@ -130,13 +143,10 @@ def _url_matches_product(url: str, product_name: str) -> bool:
 
     if "macbook" in p:
         return "macbook" in u
-
     if "iphone" in p:
         return "iphone" in u
-
     if "ipad" in p:
         return "ipad" in u
-
     return True
 
 
@@ -172,6 +182,47 @@ def _search_tavily(
         return resp.json()
 
 
+# ============================================================
+# ОЦЕНКА КАЧЕСТВА РЕЗУЛЬТАТА
+# ============================================================
+def _score_result(result: dict) -> int:
+    """
+    Считает "очки качества" для результата:
+      - Длина raw_content (чем больше, тем лучше)
+      - Наличие ключевых слов ТТХ
+      - Бонус за карточку товара (/product/)
+      - Штраф за каталоги/блоги
+    """
+    url = (result.get("url") or "").lower()
+    content = (result.get("raw_content") or result.get("content") or "").lower()
+
+    score = 0
+
+    # Бонус за карточку товара
+    if "/product/" in url:
+        score += 50
+
+    # Штраф за каталоги и блоги
+    if any(bad in url for bad in ("/tags/", "/blog/", "/news/", "/catalog/", "/recipe/", "obzory")):
+        score -= 100
+
+    # Длина контента (до 3000 символов = 30 очков)
+    score += min(len(content) // 100, 30)
+
+    # Ключевые слова ТТХ (до 40 очков)
+    kw_hits = sum(1 for kw in QUALITY_KEYWORDS if kw in content)
+    score += min(kw_hits * 4, 40)
+
+    # Бонус за наличие слова "характеристики" в URL
+    if "characteristic" in url or "specification" in url or "specs" in url:
+        score += 20
+
+    return score
+
+
+# ============================================================
+# ИЗВЛЕЧЕНИЕ КАРТИНКИ И SKU
+# ============================================================
 def _pick_image(images: list) -> Optional[str]:
     if not images:
         return None
@@ -255,76 +306,100 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
     # ========================================================
-    # УРОВЕНЬ 1: DNS (ВСЕГДА ПЕРВЫЙ)
+    # СБОР РЕЗУЛЬТАТОВ ИЗ ТРЁХ ИСТОЧНИКОВ
     # ========================================================
-    print(f"   🔎 Tavily (1/4): DNS-магазин...")
-    data = _search_tavily(
-        query=f"{search_name} характеристики",
-        include_domains=["dns-shop.ru"],
-        max_results=5,
-    )
-    results = data.get("results") or []
-    print(f"      DNS результатов: {len(results)}")
-    if results:
-        print(f"      DNS URL: {[r.get('url') for r in results[:2]]}")
+    candidates: list = []  # список (result, source_level, images)
+    queries = {
+        "dns": {
+            "q": f"{search_name} характеристики",
+            "domains": ["dns-shop.ru"],
+        },
+        "mvideo": {
+            "q": f"{search_name} характеристики",
+            "domains": ["mvideo.ru", "citilink.ru", "ozon.ru"],
+        },
+        "official": {
+            "q": f"{search_name} technical specifications",
+            "domains": PRODUCT_DOMAINS,
+        },
+    }
 
-    # ========================================================
-    # УРОВЕНЬ 2: Другие магазины
-    # ========================================================
-    if not results:
-        print(f"   🔎 Tavily (2/4): другие магазины...")
-        data = _search_tavily(
-            query=f"{search_name} характеристики",
-            include_domains=[d for d in SHOP_DOMAINS if d != "dns-shop.ru"],
-            max_results=5,
-        )
+    for level, cfg in queries.items():
+        print(f"   🔎 Tavily: {level}...")
+        try:
+            data = _search_tavily(
+                query=cfg["q"],
+                include_domains=cfg["domains"],
+                max_results=5,
+            )
+        except Exception as e:
+            print(f"      ⚠️ Ошибка запроса к {level}: {e}")
+            continue
+
         results = data.get("results") or []
-        print(f"      Магазины результатов: {len(results)}")
-        source_level = "shop"
-    else:
-        source_level = "dns"
+        images = data.get("images") or []
+
+        for r in results:
+            # Фильтр: для магазинов берём только карточки товаров (/product/)
+            if level in ("dns", "mvideo"):
+                if "/product/" not in (r.get("url") or ""):
+                    continue
+            # Для официальных сайтов — фильтр по типу товара
+            if level == "official":
+                if not _url_matches_product(r.get("url", ""), product_name):
+                    continue
+
+            score = _score_result(r)
+            print(f"      {level}: {r.get('url')} | score={score}")
+            candidates.append({
+                "result": r,
+                "source_level": level,
+                "score": score,
+                "images": images,
+            })
 
     # ========================================================
-    # УРОВЕНЬ 3: Официальные сайты
+    # PDF-мануалы (fallback, если ничего не нашли)
     # ========================================================
-    if not results:
-        print(f"   🔎 Tavily (3/4): официальные сайты...")
-        data = _search_tavily(
-            query=f"{search_name} technical specifications",
-            include_domains=PRODUCT_DOMAINS,
-            max_results=5,
-        )
-        results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
-        print(f"      Официальных результатов: {len(results)}")
-        source_level = "official"
+    if not candidates:
+        print(f"   🔎 Tavily: PDF-мануалы...")
+        try:
+            data = _search_tavily(
+                query=f"{search_name} filetype:pdf manual specifications",
+                exclude_domains=SHOP_DOMAINS,
+                max_results=3,
+            )
+            for r in (data.get("results") or []):
+                if _is_bad_url(r.get("url") or ""):
+                    continue
+                candidates.append({
+                    "result": r,
+                    "source_level": "pdf",
+                    "score": _score_result(r),
+                    "images": data.get("images") or [],
+                })
+        except Exception as e:
+            print(f"      ⚠️ Ошибка запроса PDF: {e}")
 
-    # ========================================================
-    # УРОВЕНЬ 4: PDF-мануалы / поддержка
-    # ========================================================
-    if not results:
-        print(f"   🔎 Tavily (4/4): PDF-мануалы...")
-        data = _search_tavily(
-            query=f"{search_name} filetype:pdf manual specifications",
-            exclude_domains=SHOP_DOMAINS,
-            max_results=3,
-        )
-        results = data.get("results") or []
-        source_level = "pdf"
-
-    if not results:
+    if not candidates:
         print(f"   ❌ Tavily ничего не нашёл для {product_name}")
         return None
 
-    best = max(results, key=lambda r: r.get("score", 0))
-    print(f"   ✅ Источник ({source_level}): {best.get('url')}")
+    # ========================================================
+    # ВЫБОР ЛУЧШЕГО РЕЗУЛЬТАТА
+    # ========================================================
+    best = max(candidates, key=lambda c: c["score"])
+    best_result = best["result"]
+    source_level = best["source_level"]
+    print(f"   🏆 Лучший источник ({source_level}, score={best['score']}): {best_result.get('url')}")
 
-    content = (best.get("raw_content") or best.get("content") or "")[:15000]
+    content = (best_result.get("raw_content") or best_result.get("content") or "")[:15000]
 
-    image_url = _pick_image(data.get("images") or [])
+    image_url = _pick_image(best["images"])
     if image_url:
         print(f"   🖼️ Картинка (Tavily): {image_url}")
     else:
-        best_url = best.get("url") or ""
+        best_url = best_result.get("url") or ""
         if "support.apple.com" not in best_url:
             image_url = _extract_og_image(best_url)
             if image_url:
@@ -334,20 +409,20 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         else:
             print(f"   ⚠️ Картинка не найдена (support)")
 
-    sku = _extract_sku_from_url(best.get("url") or "")
+    sku = _extract_sku_from_url(best_result.get("url") or "")
     if sku:
         print(f"   🏷️ SKU из URL: {sku}")
 
     db.add(TechSpecCache(
         product_key=key,
-        source_url=best.get("url"),
+        source_url=best_result.get("url"),
         image_url=image_url,
         raw_content=content,
     ))
     db.commit()
 
     return {
-        "url": best.get("url"),
+        "url": best_result.get("url"),
         "content": content,
         "image_url": image_url,
         "sku": sku,
