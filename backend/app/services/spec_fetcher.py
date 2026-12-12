@@ -6,10 +6,15 @@
   2. PDF-мануалы (filetype:pdf, исключая магазины)
   3. Магазины (dns-shop.ru, citilink.ru, ...) — fallback
 
-С кэшем в БД, чтобы не тратить кредиты на повторные запросы.
+Дополнительно:
+  - include_raw_content=True — полный текст страницы (а не сниппет)
+  - og:image — если Tavily не вернул картинку
+  - SKU из URL (для apple.com/.../mk854fe/a/...)
+  - Кэш в БД
 """
 import hashlib
 import os
+import re
 from typing import Optional
 
 import httpx
@@ -56,7 +61,6 @@ SHOP_DOMAINS = [
     "onlinetrade.ru",
 ]
 
-# Слова, по которым отбрасываем картинки-мусор
 BAD_IMAGE_WORDS = (
     "icon", "logo", "banner", "sprite", "favicon",
     "diagram", "schematic", "scheme", "blueprint",
@@ -91,6 +95,7 @@ def _search_tavily(
         "search_depth": "advanced",
         "include_images": True,
         "include_image_descriptions": True,
+        "include_raw_content": True,   # полный текст страницы
         "max_results": max_results,
     }
     if include_domains:
@@ -123,12 +128,9 @@ def _pick_image(images: list) -> Optional[str]:
         if not url:
             continue
 
-        # Фильтр по URL
         url_low = url.lower()
         if any(bad in url_low for bad in BAD_IMAGE_WORDS):
             continue
-
-        # Фильтр по описанию
         if desc and any(bad in desc for bad in BAD_IMAGE_WORDS):
             continue
 
@@ -137,13 +139,67 @@ def _pick_image(images: list) -> Optional[str]:
     return candidates[0] if candidates else None
 
 
+def _extract_og_image(url: str) -> Optional[str]:
+    """Скачивает HTML страницы и вытаскивает og:image / twitter:image."""
+    if not url:
+        return None
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+            resp = client.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; VEDBot/1.0)"},
+            )
+            resp.raise_for_status()
+            html = resp.text
+    except Exception as e:
+        print(f"   ⚠️ Не удалось скачать HTML для og:image: {e}")
+        return None
+
+    m = re.search(
+        r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']',
+        html, re.IGNORECASE,
+    )
+    if m:
+        return m.group(1)
+
+    m = re.search(
+        r'<meta\s+name=["\']twitter:image["\']\s+content=["\']([^"\']+)["\']',
+        html, re.IGNORECASE,
+    )
+    if m:
+        return m.group(1)
+
+    return None
+
+
+def _extract_sku_from_url(url: str) -> Optional[str]:
+    """
+    Для apple.com/.../mk854fe/a/... → 'MK854FE/A'.
+    Также ловит /shop/product/XXXXX/A/...
+    """
+    if not url:
+        return None
+    # apple.com/au/shop/product/mk854fe/a/42-mm-...
+    m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
+    if m:
+        return m.group(1).upper() + "/A"
+    # общий случай: /xxxxxx/a/ — 6-8 символов
+    m = re.search(r'/([a-z]{2,3}\d{3,5}[a-z]{0,2})/a/', url, re.IGNORECASE)
+    if m:
+        return m.group(1).upper() + "/A"
+    return None
+
+
 # ============================================================
 # ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
     """
     Ищет официальную страницу с ТТХ.
-    Возвращает {"url": ..., "content": ..., "image_url": ..., "cached": bool} или None.
+    Возвращает {
+      "url", "content", "image_url", "sku",
+      "cached", "source_level"
+    } или None.
     """
     key = _cache_key(product_name)
 
@@ -157,7 +213,9 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             "url": cached.source_url,
             "content": cached.raw_content,
             "image_url": cached.image_url,
+            "sku": _extract_sku_from_url(cached.source_url or ""),
             "cached": True,
+            "source_level": "cache",
         }
 
     # 2. Трёхуровневый поиск
@@ -197,25 +255,39 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
     best = max(results, key=lambda r: r.get("score", 0))
     print(f"   ✅ Источник ({source_level}): {best.get('url')}")
 
+    # Полный текст страницы, если есть; иначе — сниппет
+    content = (best.get("raw_content") or best.get("content") or "")[:15000]
+
+    # Картинка: сначала Tavily images, потом og:image
     image_url = _pick_image(data.get("images") or [])
     if image_url:
-        print(f"   🖼️ Картинка: {image_url}")
+        print(f"   🖼️ Картинка (Tavily): {image_url}")
     else:
-        print(f"   ⚠️ Картинка не найдена")
+        image_url = _extract_og_image(best.get("url"))
+        if image_url:
+            print(f"   🖼️ Картинка (og:image): {image_url}")
+        else:
+            print(f"   ⚠️ Картинка не найдена")
+
+    # SKU из URL (для Apple и подобных)
+    sku = _extract_sku_from_url(best.get("url") or "")
+    if sku:
+        print(f"   🏷️ SKU из URL: {sku}")
 
     # 3. Сохраняем в кэш
     db.add(TechSpecCache(
         product_key=key,
         source_url=best.get("url"),
         image_url=image_url,
-        raw_content=best.get("content"),
+        raw_content=content,
     ))
     db.commit()
 
     return {
         "url": best.get("url"),
-        "content": best.get("content"),
+        "content": content,
         "image_url": image_url,
+        "sku": sku,
         "cached": False,
         "source_level": source_level,
     }

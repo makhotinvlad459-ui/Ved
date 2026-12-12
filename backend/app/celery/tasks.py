@@ -982,6 +982,7 @@ def process_tech_spec(session_id: str):
             # 2. LLM → JSON
             import asyncio
             import json as _json
+            import re as _re
             from app.services.ai.client import groq_chat
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
@@ -1014,6 +1015,17 @@ def process_tech_spec(session_id: str):
                 session.errors = f"LLM вернул невалидный JSON: {e}. Ответ: {content[:300]}"
                 db.commit()
                 raise
+
+            # === Пост-обработка: артикул из URL, если LLM не нашёл ===
+            if raw.get("sku") and structured.get("Модель/артикул") in (None, "", "Не указано"):
+                structured["Модель/артикул"] = raw["sku"]
+                print(f"   🏷️ Подставили SKU из URL: {raw['sku']}")
+
+            # === Пост-обработка: если в артикуле объём памяти — заменить ===
+            art = structured.get("Модель/артикул", "")
+            if isinstance(art, str) and _re.fullmatch(r'\s*\d+\s*(ГБ|GB|Gb|ТБ|TB|Tb)\s*', art):
+                structured["Модель/артикул"] = raw.get("sku") or "Не указано"
+                print(f"   ⚠️ LLM положил объём памяти в артикул — заменили на {structured['Модель/артикул']}")
 
             session.structured_json = _json.dumps(structured, ensure_ascii=False)
 

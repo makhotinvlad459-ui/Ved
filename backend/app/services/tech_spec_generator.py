@@ -43,6 +43,17 @@ for regular, bold in _FONT_CANDIDATES:
         break
 
 
+# Порядок полей в таблице
+FIELD_ORDER = [
+    "Наименование",
+    "Назначение",
+    "Материал",
+    "Ключевые параметры",
+    "Модель/артикул",
+    "Производитель",
+]
+
+
 # ------------------------------------------------------------
 # Скачивание картинки
 # ------------------------------------------------------------
@@ -55,7 +66,7 @@ def _download_image(url: str, timeout: float = 15.0) -> Optional[io.BytesIO]:
         return None
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(url)
+            resp = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             resp.raise_for_status()
             content = resp.content
     except Exception as e:
@@ -64,7 +75,6 @@ def _download_image(url: str, timeout: float = 15.0) -> Optional[io.BytesIO]:
 
     try:
         img = PILImage.open(io.BytesIO(content))
-        # Принудительно конвертируем в RGB (WebP/Palette → RGB)
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
         buf = io.BytesIO()
@@ -135,11 +145,21 @@ def generate_tech_spec_pdf(
             except Exception as e:
                 print(f"⚠️ Не удалось вставить картинку в PDF: {e}")
 
-    # Таблица полей
-    rows = [
-        [Paragraph(f"<b>{k}</b>", normal), Paragraph(str(v), normal)]
-        for k, v in structured.items()
-    ]
+    # Таблица полей (сначала FIELD_ORDER, потом остальные)
+    rows = []
+    for key in FIELD_ORDER:
+        if key in structured:
+            rows.append([
+                Paragraph(f"<b>{key}</b>", normal),
+                Paragraph(str(structured[key]), normal),
+            ])
+    for key, value in structured.items():
+        if key not in FIELD_ORDER:
+            rows.append([
+                Paragraph(f"<b>{key}</b>", normal),
+                Paragraph(str(value), normal),
+            ])
+
     table = Table(rows, colWidths=[45 * mm, 125 * mm])
     table.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
