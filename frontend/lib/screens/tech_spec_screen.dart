@@ -127,7 +127,8 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
 
   void _download(String url) {
     // Открываем PDF в новой вкладке (или скачиваем)
-    final fullUrl = url.startsWith('http') ? url : '${ApiService.baseUrl.split('/api/v1').first}$url';
+    final base = ApiService.baseUrl.split('/api/v1').first;
+    final fullUrl = url.startsWith('http') ? url : '$base$url';
     html.window.open(fullUrl, '_blank');
   }
 
@@ -186,7 +187,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                           textInputAction: TextInputAction.done,
                           onSubmitted: (_) => _generate(),
                           decoration: InputDecoration(
-                            hintText: 'Например: Apple Watch Ultra 2 Alpine Loop 49mm',
+                            hintText: 'Например: Apple iPhone 18 Pro Max',
                             prefixIcon: const Icon(Icons.search),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12),
@@ -195,6 +196,17 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                             fillColor: isDark
                                 ? Colors.grey.shade900
                                 : Colors.grey.shade50,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Совет: вводите название без цвета и объёма памяти. '
+                          'Например: "Apple iPhone 18 Pro Max" или "Apple Mac mini M4".',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isDark
+                                ? Colors.grey.shade500
+                                : Colors.grey.shade600,
                           ),
                         ),
                         const SizedBox(height: 12),
@@ -347,7 +359,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                     const SizedBox(height: 10),
                     ..._history.map((h) => _HistoryTile(
                           item: h,
-                          onTap: h.status == 'completed' && _sessionId != null
+                          onTap: h.status == 'completed'
                               ? () => _openExisting(h.sessionId)
                               : null,
                         )),
