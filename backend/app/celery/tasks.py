@@ -942,3 +942,128 @@ def sync_apple_models_task():
         return result
     finally:
         engine.dispose()
+
+## ============================================================
+# process_tech_spec
+# ============================================================
+@celery_app.task(name="process_tech_spec")
+def process_tech_spec(session_id: str):
+    print(f"🔄 Начинаем техописание {session_id}")
+
+    try:
+        with SessionLocal() as db:
+            from app.models import TechSpecSession
+
+            session = db.execute(
+                select(TechSpecSession).where(TechSpecSession.session_id == session_id)
+            ).scalar_one_or_none()
+            if not session:
+                print(f"❌ Сессия {session_id} не найдена")
+                return {"error": "Session not found"}
+
+            if session.status == "completed" and session.result_file:
+                print(f"⏭️ Техописание {session_id} уже готово, пропускаем")
+                return {"status": "completed", "session_id": session_id, "message": "already completed"}
+
+            # 1. Tavily
+            from app.services.spec_fetcher import fetch_product_spec
+            raw = fetch_product_spec(db, session.product_name)
+            if not raw:
+                session.status = "error"
+                session.errors = "Не удалось найти официальную страницу с ТТХ"
+                db.commit()
+                return {"error": "Spec not found", "session_id": session_id}
+
+            session.raw_content = raw["content"]
+            session.source_url = raw["url"]
+            session.image_url = raw.get("image_url")
+            db.commit()
+
+            # 2. LLM → JSON
+            import json as _json
+            from app.services.ai.client import groq_chat
+            from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
+
+            try:
+                resp = groq_chat(
+                    messages=[
+                        {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
+                        {"role": "user", "content": raw["content"] or ""},
+                    ],
+                    tools=None,
+                )
+                content = resp["choices"][0]["message"]["content"] or ""
+            except Exception as e:
+                session.status = "error"
+                session.errors = f"LLM error: {e}"
+                db.commit()
+                raise
+
+            content = content.strip()
+            if content.startswith("```"):
+                content = content.split("```")[1]
+                if content.startswith("json"):
+                    content = content[4:]
+                content = content.strip()
+
+            try:
+                structured = _json.loads(content)
+            except _json.JSONDecodeError as e:
+                session.status = "error"
+                session.errors = f"LLM вернул невалидный JSON: {e}. Ответ: {content[:300]}"
+                db.commit()
+                raise
+
+            session.structured_json = _json.dumps(structured, ensure_ascii=False)
+
+            # 3. PDF
+            from app.services.tech_spec_generator import generate_tech_spec_pdf
+            output_path = f"/app/output/{session_id}_tech_spec.pdf"
+            generate_tech_spec_pdf(
+                product_name=session.product_name,
+                structured=structured,
+                source_url=raw["url"],
+                output_path=output_path,
+                image_url=raw.get("image_url"),
+            )
+
+            session.status = "completed"
+            session.result_file = output_path
+            session.errors = None
+            db.commit()
+
+            print(f"✅ Техописание создано: {output_path}")
+            return {"status": "completed", "session_id": session_id}
+
+    except SoftTimeLimitExceeded:
+        print(f"⏱️ Soft time limit превышен для {session_id}")
+        try:
+            with SessionLocal() as db:
+                from app.models import TechSpecSession
+                s = db.execute(
+                    select(TechSpecSession).where(TechSpecSession.session_id == session_id)
+                ).scalar_one_or_none()
+                if s:
+                    s.status = "error"
+                    s.errors = "Превышен лимит времени обработки"
+                    db.commit()
+        except Exception:
+            pass
+        raise
+
+    except Exception as e:
+        print(f"❌ Ошибка техописания {session_id}: {e}")
+        traceback.print_exc()
+        try:
+            with SessionLocal() as db:
+                from app.models import TechSpecSession
+                s = db.execute(
+                    select(TechSpecSession).where(TechSpecSession.session_id == session_id)
+                ).scalar_one_or_none()
+                if s:
+                    s.status = "error"
+                    s.errors = str(e)
+                    db.commit()
+        except Exception as cleanup_err:
+            print(f"❌ Не удалось пометить сессию как error: {cleanup_err}")
+        raise

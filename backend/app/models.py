@@ -317,4 +317,38 @@ class AppleModel(Base):
     identifier = Column(String)
     released = Column(String)
     is_active = Column(Boolean, default=True)
-    raw_json = Column(Text, nullable=True)        
+    raw_json = Column(Text, nullable=True)
+
+# ============================================================
+# ТЕХОПИСАНИЯ ДЛЯ ТАМОЖНИ
+# ============================================================
+
+class TechSpecSession(Base):
+    __tablename__ = "tech_spec_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(String(36), unique=True, nullable=False, index=True)
+    status = Column(String(50), default="pending")
+
+    product_name = Column(String(500), nullable=False)
+    result_file = Column(String(255))
+    source_url = Column(String(1000))
+    image_url = Column(String(1000))
+    raw_content = Column(Text)
+    structured_json = Column(Text)
+    errors = Column(Text, default="")
+
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, onupdate=func.now())
+
+
+class TechSpecCache(Base):
+    """Кэш результатов Tavily, чтобы не тратить кредиты на повторные запросы."""
+    __tablename__ = "tech_spec_cache"
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_key = Column(String(64), unique=True, nullable=False, index=True)
+    source_url = Column(String(1000))
+    image_url = Column(String(1000))
+    raw_content = Column(Text)
+    created_at = Column(DateTime, server_default=func.now())
