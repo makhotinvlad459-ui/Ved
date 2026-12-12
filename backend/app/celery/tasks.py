@@ -1017,7 +1017,7 @@ def process_tech_spec(session_id: str):
             for attempt in range(1, 3):
                 try:
                     api_key = _os.environ["OPENROUTER_API_KEY"]
-                    model = _os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
+                    model = _os.environ.get("OPENROUTER_MODEL", "google/gemini-3.8-flash")
 
                     resp = _httpx.post(
                         "https://openrouter.ai/api/v1/chat/completions",
@@ -1032,8 +1032,6 @@ def process_tech_spec(session_id: str):
                                 {"role": "user", "content": user_content},
                             ],
                             "max_tokens": 8000,
-                            # Отключаем мышление (официальный способ для Haiku 5.5)
-                            ##{"enabled": False},
                             "response_format": {
                                 "type": "json_schema",
                                 "json_schema": json_schema,
@@ -1052,7 +1050,7 @@ def process_tech_spec(session_id: str):
                     content = (choice["message"].get("content") or "").strip()
 
                     if finish_reason == "length":
-                        raise ValueError(f"LLM оборвал ответ (max_tokens=4000)")
+                        raise ValueError("LLM оборвал ответ (finish_reason=length)")
 
                     if not content:
                         raise ValueError("LLM вернул пустой ответ (content=null)")
