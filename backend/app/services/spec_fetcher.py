@@ -1,16 +1,16 @@
 # backend/app/services/spec_fetcher.py
 """
 Сервис поиска технических характеристик через Tavily.
-Приоритет поиска:
-  1. DNS-shop.ru и другие магазины (готовые таблицы характеристик)
-  2. Официальные страницы производителей (apple.com и т.д.)
-  3. Официальные страницы поддержки (support.apple.com)
+Приоритет:
+  1. DNS-shop.ru и другие магазины (там всегда есть таблицы характеристик)
+  2. Официальные страницы производителей (кроме "buy" страниц)
+  3. Поддержка Apple
   4. PDF-мануалы
 
 Дополнительно:
-  - Нормализация названий Apple
-  - Фильтр URL по типу товара
-  - Извлечение og:image и SKU из URL
+  - Нормализация названий Apple (ремешки)
+  - Фильтр URL: отсекаем страницы "buy", "shop/buy", "конфигуратор"
+  - Извлечение og:image и SKU
   - Кэш в БД
 """
 import hashlib
@@ -30,7 +30,7 @@ TAVILY_URL = "https://api.tavily.com/search"
 # ============================================================
 # ДОМЕНЫ
 # ============================================================
-# 1. Магазины (приоритет 1 — там часто есть полные таблицы)
+# 1. Магазины (приоритет 1)
 SHOP_DOMAINS = [
     "dns-shop.ru",
     "citilink.ru",
@@ -78,15 +78,17 @@ PRODUCT_DOMAINS = [
     "beatsbydre.com",
 ]
 
-# 3. Поддержка Apple (приоритет 3)
-SUPPORT_DOMAINS = [
-    "support.apple.com",
-]
+SUPPORT_DOMAINS = ["support.apple.com"]
 
 BAD_IMAGE_WORDS = (
     "icon", "logo", "banner", "sprite", "favicon",
     "diagram", "schematic", "scheme", "blueprint",
     "arrow", "badge", "label", "sticker",
+)
+
+# Плохие URL, на которых нет ТТХ
+BAD_URL_PATTERNS = (
+    "/buy-", "/shop/buy", "конфигуратор", "configure", "order",
 )
 
 
@@ -102,7 +104,6 @@ def _cache_key(name: str) -> str:
 # НОРМАЛИЗАЦИЯ НАЗВАНИЙ APPLE
 # ============================================================
 def _normalize_apple_name(name: str) -> str:
-    """Преобразует "Apple Band for Apple Watch 42mm" в "42mm"."""
     n = name
     n = re.sub(r'Apple\s+Band\s+for\s+Apple\s+Watch\s*', '', n, flags=re.IGNORECASE)
     n = re.sub(r'Apple\s+Watch\s+Band\s*', '', n, flags=re.IGNORECASE)
@@ -113,8 +114,17 @@ def _normalize_apple_name(name: str) -> str:
 # ============================================================
 # ФИЛЬТР URL
 # ============================================================
+def _is_bad_url(url: str) -> bool:
+    """Отсекает страницы-конфигураторы, где нет ТТХ."""
+    u = url.lower()
+    return any(bad in u for bad in BAD_URL_PATTERNS)
+
+
 def _url_matches_product(url: str, product_name: str) -> bool:
-    """Проверяет, что URL соответствует типу товара."""
+    """Проверяет, что URL соответствует типу товара и это не конфигуратор."""
+    if _is_bad_url(url):
+        return False
+
     u = url.lower()
     p = product_name.lower()
 
@@ -152,7 +162,6 @@ def _search_tavily(
     exclude_domains: Optional[list] = None,
     max_results: int = 3,
 ) -> dict:
-    """Один запрос к Tavily."""
     if not TAVILY_API_KEY:
         raise RuntimeError("TAVILY_API_KEY не задан в окружении")
 
@@ -177,10 +186,8 @@ def _search_tavily(
 
 
 def _pick_image(images: list) -> Optional[str]:
-    """Выбирает лучшую картинку, пропуская иконки/логотипы."""
     if not images:
         return None
-
     candidates = []
     for img in images:
         if isinstance(img, dict):
@@ -191,56 +198,38 @@ def _pick_image(images: list) -> Optional[str]:
             desc = ""
         else:
             continue
-
         if not url:
             continue
-
         url_low = url.lower()
         if any(bad in url_low for bad in BAD_IMAGE_WORDS):
             continue
         if desc and any(bad in desc for bad in BAD_IMAGE_WORDS):
             continue
-
         candidates.append(url)
-
     return candidates[0] if candidates else None
 
 
 def _extract_og_image(url: str) -> Optional[str]:
-    """Скачивает HTML страницы и вытаскивает og:image."""
     if not url:
         return None
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
-            resp = client.get(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; VEDBot/1.0)"},
-            )
+            resp = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             resp.raise_for_status()
             html = resp.text
     except Exception as e:
         print(f"   ⚠️ Не удалось скачать HTML для og:image: {e}")
         return None
-
-    m = re.search(
-        r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']',
-        html, re.IGNORECASE,
-    )
+    m = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', html, re.IGNORECASE)
     if m:
         return m.group(1)
-
-    m = re.search(
-        r'<meta\s+name=["\']twitter:image["\']\s+content=["\']([^"\']+)["\']',
-        html, re.IGNORECASE,
-    )
+    m = re.search(r'<meta\s+name=["\']twitter:image["\']\s+content=["\']([^"\']+)["\']', html, re.IGNORECASE)
     if m:
         return m.group(1)
-
     return None
 
 
 def _extract_sku_from_url(url: str) -> Optional[str]:
-    """Извлекает артикул из URL (для Apple)."""
     if not url:
         return None
     m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
@@ -256,10 +245,6 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
 # ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
-    """
-    Ищет страницу с ТТХ.
-    Приоритет: магазины → официальные → поддержка → PDF.
-    """
     key = _cache_key(product_name)
 
     # 1. Кэш
@@ -277,16 +262,14 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             "source_level": "cache",
         }
 
-    # Нормализуем название для Apple (ремешки)
     search_name = product_name
     if "apple" in product_name.lower() and any(k in product_name.lower() for k in ("band", "loop", "strap")):
         search_name = _normalize_apple_name(product_name)
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
-    # 2. Поиск (4 уровня)
     source_level = "shop"
 
-    # Уровень 1: Магазины (DNS, Citilink...)
+    # Уровень 1: DNS и магазины
     print(f"   🔎 Tavily (1/4): магазины (DNS, Citilink...)...")
     data = _search_tavily(
         query=f"{search_name} характеристики",
@@ -295,7 +278,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
     )
     results = data.get("results") or []
 
-    # Уровень 2: Официальные продукты
+    # Уровень 2: Официальные сайты (отсекаем "buy")
     if not results:
         print(f"   🔎 Tavily (2/4): официальные сайты производителей...")
         data = _search_tavily(
@@ -306,7 +289,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
         source_level = "official"
 
-    # Уровень 3: Поддержка Apple
+    # Уровень 3: Поддержка
     if not results:
         print(f"   🔎 Tavily (3/4): support.apple.com...")
         data = _search_tavily(
@@ -317,7 +300,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         results = data.get("results") or []
         source_level = "support"
 
-    # Уровень 4: PDF-мануалы
+    # Уровень 4: PDF
     if not results:
         print(f"   🔎 Tavily (4/4): PDF-мануалы...")
         data = _search_tavily(
@@ -337,7 +320,6 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
 
     content = (best.get("raw_content") or best.get("content") or "")[:15000]
 
-    # Картинка
     image_url = _pick_image(data.get("images") or [])
     if image_url:
         print(f"   🖼️ Картинка (Tavily): {image_url}")
@@ -350,14 +332,12 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
             else:
                 print(f"   ⚠️ Картинка не найдена")
         else:
-            print(f"   ⚠️ Картинка не найдена (support-страница)")
+            print(f"   ⚠️ Картинка не найдена (support)")
 
-    # SKU
     sku = _extract_sku_from_url(best.get("url") or "")
     if sku:
         print(f"   🏷️ SKU из URL: {sku}")
 
-    # Сохраняем в кэш
     db.add(TechSpecCache(
         product_key=key,
         source_url=best.get("url"),
