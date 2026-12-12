@@ -1013,7 +1013,6 @@ def process_tech_spec(session_id: str):
             structured = None
             last_error = None
 
-            # Делаем до 2 попыток
             for attempt in range(1, 3):
                 try:
                     api_key = _os.environ["OPENROUTER_API_KEY"]
@@ -1036,9 +1035,6 @@ def process_tech_spec(session_id: str):
                                 "type": "json_schema",
                                 "json_schema": json_schema,
                             },
-                            "provider": {
-                                "require_parameters": True
-                            }
                         },
                         timeout=90.0,
                     )
@@ -1057,13 +1053,13 @@ def process_tech_spec(session_id: str):
 
                     structured = _json.loads(content)
                     print(f"   ✅ LLM ответил успешно (попытка {attempt})")
-                    break  # Успех, выходим из цикла
+                    break
 
                 except Exception as e:
                     last_error = e
                     print(f"   ⚠️ Попытка {attempt} не удалась: {e}")
                     if attempt == 1:
-                        time.sleep(1)  # Небольшая пауза перед повтором
+                        time.sleep(1)
 
             if structured is None:
                 session.status = "error"
@@ -1071,7 +1067,7 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise Exception(session.errors)
 
-            # Пост-обработка (Наименование, Производитель, Артикул)
+            # Пост-обработка
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
