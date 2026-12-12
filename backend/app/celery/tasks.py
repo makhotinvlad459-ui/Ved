@@ -943,7 +943,7 @@ def sync_apple_models_task():
     finally:
         engine.dispose()
 
-## ============================================================
+# ============================================================
 # process_tech_spec
 # ============================================================
 @celery_app.task(name="process_tech_spec")
@@ -979,11 +979,12 @@ def process_tech_spec(session_id: str):
             session.image_url = raw.get("image_url")
             db.commit()
 
-            # 2. LLM → JSON (OpenRouter + Structured Outputs)
+            # 2. LLM → JSON (OpenRouter + Structured Outputs + Retry)
             import json as _json
             import os as _os
             import re as _re
             import httpx as _httpx
+            import time
             from app.services.tech_spec_prompts import TECH_SPEC_SYSTEM_PROMPT
 
             user_content = (raw["content"] or "")[:8000]
@@ -1009,68 +1010,70 @@ def process_tech_spec(session_id: str):
                 },
             }
 
-            try:
-                api_key = _os.environ["OPENROUTER_API_KEY"]
-                model = _os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
+            structured = None
+            last_error = None
 
-                resp = _httpx.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": model,
-                        "messages": [
-                            {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
-                            {"role": "user", "content": user_content},
-                        ],
-                        "max_tokens": 4000,
-                        # ВАЖНО: отключаем мышление через effort: "none"
-                        "reasoning": {"effort": "none"},
-                        "response_format": {
-                            "type": "json_schema",
-                            "json_schema": json_schema,
+            # Делаем до 2 попыток
+            for attempt in range(1, 3):
+                try:
+                    api_key = _os.environ["OPENROUTER_API_KEY"]
+                    model = _os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
+
+                    resp = _httpx.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
                         },
-                        "provider": {
-                            "require_parameters": True
-                        }
-                    },
-                    timeout=90.0,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-
-                choice = data["choices"][0]
-                finish_reason = choice.get("finish_reason")
-                content = (choice["message"].get("content") or "").strip()
-
-                # Проверяем, не оборвался ли ответ
-                if finish_reason == "length":
-                    raise ValueError(
-                        f"LLM оборвал ответ на лимите токенов (max_tokens=4000). "
-                        f"Попробуйте увеличить max_tokens или сократить текст."
+                        json={
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
+                                {"role": "user", "content": user_content},
+                            ],
+                            "max_tokens": 8000,
+                            # Отключаем мышление (официальный способ для Haiku 5.5)
+                            "reasoning": {"enabled": False},
+                            "response_format": {
+                                "type": "json_schema",
+                                "json_schema": json_schema,
+                            },
+                            "provider": {
+                                "require_parameters": True
+                            }
+                        },
+                        timeout=90.0,
                     )
+                    resp.raise_for_status()
+                    data = resp.json()
 
-                if not content:
-                    raise ValueError("LLM вернул пустой ответ (content=null)")
+                    choice = data["choices"][0]
+                    finish_reason = choice.get("finish_reason")
+                    content = (choice["message"].get("content") or "").strip()
 
-            except Exception as e:
+                    if finish_reason == "length":
+                        raise ValueError(f"LLM оборвал ответ (max_tokens=4000)")
+
+                    if not content:
+                        raise ValueError("LLM вернул пустой ответ (content=null)")
+
+                    structured = _json.loads(content)
+                    print(f"   ✅ LLM ответил успешно (попытка {attempt})")
+                    break  # Успех, выходим из цикла
+
+                except Exception as e:
+                    last_error = e
+                    print(f"   ⚠️ Попытка {attempt} не удалась: {e}")
+                    if attempt == 1:
+                        time.sleep(1)  # Небольшая пауза перед повтором
+
+            if structured is None:
                 session.status = "error"
-                session.errors = f"LLM error (OpenRouter): {e}"
+                session.errors = f"LLM не смог вернуть JSON после 2 попыток. Ошибка: {last_error}"
                 db.commit()
-                raise
+                raise Exception(session.errors)
 
-            # Парсим JSON
-            try:
-                structured = _json.loads(content)
-            except _json.JSONDecodeError as e:
-                session.status = "error"
-                session.errors = f"LLM вернул невалидный JSON: {e}. Ответ: {content[:300]}"
-                db.commit()
-                raise
-
-            # Пост-обработка
+            # Пост-обработка (Наименование, Производитель, Артикул)
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
