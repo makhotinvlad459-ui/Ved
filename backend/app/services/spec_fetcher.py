@@ -1,14 +1,14 @@
 # backend/app/services/spec_fetcher.py
 """
-Сервис поиска официальных технических характеристик через Tavily.
-Логика поиска:
-  1. Официальные страницы продуктов (apple.com, samsung.com и т.д.)
-  2. Официальные страницы поддержки (support.apple.com)
-  3. PDF-мануалы (filetype:pdf)
-  4. Магазины (dns-shop.ru, citilink.ru и т.д.)
+Сервис поиска технических характеристик через Tavily.
+Приоритет поиска:
+  1. DNS-shop.ru и другие магазины (готовые таблицы характеристик)
+  2. Официальные страницы производителей (apple.com и т.д.)
+  3. Официальные страницы поддержки (support.apple.com)
+  4. PDF-мануалы
 
 Дополнительно:
-  - Нормализация названий Apple (Band -> Sport Loop, чтобы не путать с часами)
+  - Нормализация названий Apple
   - Фильтр URL по типу товара
   - Извлечение og:image и SKU из URL
   - Кэш в БД
@@ -30,6 +30,20 @@ TAVILY_URL = "https://api.tavily.com/search"
 # ============================================================
 # ДОМЕНЫ
 # ============================================================
+# 1. Магазины (приоритет 1 — там часто есть полные таблицы)
+SHOP_DOMAINS = [
+    "dns-shop.ru",
+    "citilink.ru",
+    "mvideo.ru",
+    "ozon.ru",
+    "wildberries.ru",
+    "eldorado.ru",
+    "technopark.ru",
+    "regard.ru",
+    "onlinetrade.ru",
+]
+
+# 2. Официальные производители (приоритет 2)
 PRODUCT_DOMAINS = [
     "www.apple.com",
     "apple.com",
@@ -64,20 +78,9 @@ PRODUCT_DOMAINS = [
     "beatsbydre.com",
 ]
 
+# 3. Поддержка Apple (приоритет 3)
 SUPPORT_DOMAINS = [
     "support.apple.com",
-]
-
-SHOP_DOMAINS = [
-    "dns-shop.ru",
-    "citilink.ru",
-    "mvideo.ru",
-    "ozon.ru",
-    "wildberries.ru",
-    "eldorado.ru",
-    "technopark.ru",
-    "regard.ru",
-    "onlinetrade.ru",
 ]
 
 BAD_IMAGE_WORDS = (
@@ -99,18 +102,11 @@ def _cache_key(name: str) -> str:
 # НОРМАЛИЗАЦИЯ НАЗВАНИЙ APPLE
 # ============================================================
 def _normalize_apple_name(name: str) -> str:
-    """
-    Преобразует "Apple Band for Apple Watch 42mm Chambray Blue Sport Loop"
-    в "42mm Chambray Blue Sport Loop" (как на сайте Apple).
-    """
+    """Преобразует "Apple Band for Apple Watch 42mm" в "42mm"."""
     n = name
-    # Убираем "Apple Band for Apple Watch"
     n = re.sub(r'Apple\s+Band\s+for\s+Apple\s+Watch\s*', '', n, flags=re.IGNORECASE)
-    # Убираем "Apple Watch Band"
     n = re.sub(r'Apple\s+Watch\s+Band\s*', '', n, flags=re.IGNORECASE)
-    # Убираем "Apple Band"
     n = re.sub(r'Apple\s+Band\s*', '', n, flags=re.IGNORECASE)
-    # Убираем лишние пробелы
     return n.strip()
 
 
@@ -124,7 +120,6 @@ def _url_matches_product(url: str, product_name: str) -> bool:
 
     # Ремешки
     if any(k in p for k in ("band", "loop", "strap")):
-        # URL должен содержать band/loop/strap или shop/product
         if not any(k in u for k in ("band", "loop", "strap", "shop/product")):
             return False
         return True
@@ -261,7 +256,10 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
 # ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
-    """Ищет страницу с ТТХ (официальные → PDF → магазины)."""
+    """
+    Ищет страницу с ТТХ.
+    Приоритет: магазины → официальные → поддержка → PDF.
+    """
     key = _cache_key(product_name)
 
     # 1. Кэш
@@ -286,31 +284,42 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
     # 2. Поиск (4 уровня)
-    source_level = "official"
-    
-    # Уровень 1: Официальные продукты
-    print(f"   🔎 Tavily (1/4): страницы продуктов...")
+    source_level = "shop"
+
+    # Уровень 1: Магазины (DNS, Citilink...)
+    print(f"   🔎 Tavily (1/4): магазины (DNS, Citilink...)...")
     data = _search_tavily(
-        query=f"{search_name} technical specifications",
-        include_domains=PRODUCT_DOMAINS,
+        query=f"{search_name} характеристики",
+        include_domains=SHOP_DOMAINS,
         max_results=5,
     )
-    results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
+    results = data.get("results") or []
 
-    # Уровень 2: Поддержка Apple
+    # Уровень 2: Официальные продукты
     if not results:
-        print(f"   🔎 Tavily (2/4): support.apple.com...")
+        print(f"   🔎 Tavily (2/4): официальные сайты производителей...")
+        data = _search_tavily(
+            query=f"{search_name} technical specifications",
+            include_domains=PRODUCT_DOMAINS,
+            max_results=5,
+        )
+        results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
+        source_level = "official"
+
+    # Уровень 3: Поддержка Apple
+    if not results:
+        print(f"   🔎 Tavily (3/4): support.apple.com...")
         data = _search_tavily(
             query=f"{search_name} technical specifications",
             include_domains=SUPPORT_DOMAINS,
             max_results=3,
         )
-        results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
+        results = data.get("results") or []
         source_level = "support"
 
-    # Уровень 3: PDF-мануалы
+    # Уровень 4: PDF-мануалы
     if not results:
-        print(f"   🔎 Tavily (3/4): PDF-мануалы...")
+        print(f"   🔎 Tavily (4/4): PDF-мануалы...")
         data = _search_tavily(
             query=f"{search_name} filetype:pdf manual specifications",
             exclude_domains=SHOP_DOMAINS,
@@ -318,17 +327,6 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         )
         results = data.get("results") or []
         source_level = "pdf"
-
-    # Уровень 4: Магазины (включая DNS)
-    if not results:
-        print(f"   🔎 Tavily (4/4): магазины (DNS, Citilink...)...")
-        data = _search_tavily(
-            query=f"{search_name} характеристики",
-            include_domains=SHOP_DOMAINS,
-            max_results=5,
-        )
-        results = data.get("results") or []
-        source_level = "shop"
 
     if not results:
         print(f"   ❌ Tavily ничего не нашёл для {product_name}")
