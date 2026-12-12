@@ -1,18 +1,9 @@
 # backend/app/services/spec_fetcher.py
 """
 Сервис поиска технических характеристик через Tavily.
-
-Логика:
-  1. Параллельно опрашиваем 3 источника: DNS, М.Видео (и другие магазины), официальный сайт.
-  2. Для каждого результата считаем "очки качества" (длина контента, наличие ключевых слов).
-  3. Берём результат с максимальными очками.
-  4. Fallback: PDF-мануалы, если ничего не нашли.
-
-Дополнительно:
-  - Нормализация названий Apple (ремешки)
-  - Фильтр плохих URL (buy, catalog, blog, liquid-retina)
-  - Извлечение og:image и SKU из URL
-  - Кэш в БД
+Логика: параллельно опрашиваем 3 источника (DNS, магазины, официальный сайт).
+Возвращает список результатов (или список из одного, если найден только один).
+Кэш НЕ используется — каждая генерация делает свежий поиск.
 """
 import hashlib
 import os
@@ -20,11 +11,9 @@ import re
 from typing import Optional
 
 import httpx
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import TechSpecCache
-
+# TAVILY
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY")
 TAVILY_URL = "https://api.tavily.com/search"
 
@@ -44,36 +33,21 @@ SHOP_DOMAINS = [
 ]
 
 PRODUCT_DOMAINS = [
-    "www.apple.com",
-    "apple.com",
-    "samsung.com",
-    "www.samsung.com",
-    "dyson.com",
-    "www.dyson.com",
-    "ray-ban.com",
-    "www.ray-ban.com",
-    "meta.com",
-    "www.meta.com",
-    "lenovo.com",
-    "www.lenovo.com",
-    "hp.com",
-    "www.hp.com",
-    "dell.com",
-    "www.dell.com",
-    "asus.com",
-    "www.asus.com",
-    "acer.com",
-    "www.acer.com",
-    "sony.com",
-    "www.sony.com",
-    "xiaomi.com",
-    "www.mi.com",
-    "huawei.com",
-    "www.huawei.com",
-    "google.com",
-    "store.google.com",
-    "microsoft.com",
-    "www.microsoft.com",
+    "www.apple.com", "apple.com",
+    "samsung.com", "www.samsung.com",
+    "dyson.com", "www.dyson.com",
+    "ray-ban.com", "www.ray-ban.com",
+    "meta.com", "www.meta.com",
+    "lenovo.com", "www.lenovo.com",
+    "hp.com", "www.hp.com",
+    "dell.com", "www.dell.com",
+    "asus.com", "www.asus.com",
+    "acer.com", "www.acer.com",
+    "sony.com", "www.sony.com",
+    "xiaomi.com", "www.mi.com",
+    "huawei.com", "www.huawei.com",
+    "google.com", "store.google.com",
+    "microsoft.com", "www.microsoft.com",
     "beatsbydre.com",
 ]
 
@@ -91,7 +65,6 @@ BAD_URL_PATTERNS = (
     "obzory", "/recipe/",
 )
 
-# Ключевые слова, наличие которых в тексте повышает "качество" ТТХ
 QUALITY_KEYWORDS = (
     "процессор", "память", "ssd", "экран", "дисплей", "аккумулятор",
     "батарея", "камера", "вес", "размер", "разрешение", "ггц", "гб",
@@ -101,15 +74,7 @@ QUALITY_KEYWORDS = (
 
 
 # ============================================================
-# КЭШ
-# ============================================================
-def _cache_key(name: str) -> str:
-    normalized = name.strip().lower()
-    return hashlib.sha256(normalized.encode()).hexdigest()
-
-
-# ============================================================
-# НОРМАЛИЗАЦИЯ НАЗВАНИЙ APPLE
+# НОРМАЛИЗАЦИЯ
 # ============================================================
 def _normalize_apple_name(name: str) -> str:
     n = name
@@ -119,9 +84,6 @@ def _normalize_apple_name(name: str) -> str:
     return n.strip()
 
 
-# ============================================================
-# ФИЛЬТР URL
-# ============================================================
 def _is_bad_url(url: str) -> bool:
     u = url.lower()
     return any(bad in u for bad in BAD_URL_PATTERNS)
@@ -134,19 +96,14 @@ def _url_matches_product(url: str, product_name: str) -> bool:
     p = product_name.lower()
 
     if any(k in p for k in ("band", "loop", "strap")):
-        if not any(k in u for k in ("band", "loop", "strap", "shop/product")):
-            return False
-        return True
+        return any(k in u for k in ("band", "loop", "strap", "shop/product"))
 
     if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
         return "watch-series" in u or "apple-watch" in u or "/watch/" in u
 
-    if "macbook" in p:
-        return "macbook" in u
-    if "iphone" in p:
-        return "iphone" in u
-    if "ipad" in p:
-        return "ipad" in u
+    if "macbook" in p: return "macbook" in u
+    if "iphone" in p: return "iphone" in u
+    if "ipad" in p: return "ipad" in u
     return True
 
 
@@ -160,7 +117,7 @@ def _search_tavily(
     max_results: int = 3,
 ) -> dict:
     if not TAVILY_API_KEY:
-        raise RuntimeError("TAVILY_API_KEY не задан в окружении")
+        raise RuntimeError("TAVILY_API_KEY не задан")
 
     payload = {
         "api_key": TAVILY_API_KEY,
@@ -171,10 +128,8 @@ def _search_tavily(
         "include_raw_content": True,
         "max_results": max_results,
     }
-    if include_domains:
-        payload["include_domains"] = include_domains
-    if exclude_domains:
-        payload["exclude_domains"] = exclude_domains
+    if include_domains: payload["include_domains"] = include_domains
+    if exclude_domains: payload["exclude_domains"] = exclude_domains
 
     with httpx.Client(timeout=30.0) as client:
         resp = client.post(TAVILY_URL, json=payload)
@@ -183,37 +138,21 @@ def _search_tavily(
 
 
 # ============================================================
-# ОЦЕНКА КАЧЕСТВА РЕЗУЛЬТАТА
+# ОЦЕНКА КАЧЕСТВА
 # ============================================================
 def _score_result(result: dict) -> int:
-    """
-    Считает "очки качества" для результата:
-      - Длина raw_content (чем больше, тем лучше)
-      - Наличие ключевых слов ТТХ
-      - Бонус за карточку товара (/product/)
-      - Штраф за каталоги/блоги
-    """
     url = (result.get("url") or "").lower()
     content = (result.get("raw_content") or result.get("content") or "").lower()
-
     score = 0
 
-    # Бонус за карточку товара
-    if "/product/" in url:
-        score += 50
-
-    # Штраф за каталоги и блоги
+    if "/product/" in url: score += 50
     if any(bad in url for bad in ("/tags/", "/blog/", "/news/", "/catalog/", "/recipe/", "obzory")):
         score -= 100
 
-    # Длина контента (до 3000 символов = 30 очков)
     score += min(len(content) // 100, 30)
-
-    # Ключевые слова ТТХ (до 40 очков)
     kw_hits = sum(1 for kw in QUALITY_KEYWORDS if kw in content)
     score += min(kw_hits * 4, 40)
 
-    # Бонус за наличие слова "характеристики" в URL
     if "characteristic" in url or "specification" in url or "specs" in url:
         score += 20
 
@@ -221,12 +160,10 @@ def _score_result(result: dict) -> int:
 
 
 # ============================================================
-# ИЗВЛЕЧЕНИЕ КАРТИНКИ И SKU
+# КАРТИНКИ И SKU
 # ============================================================
 def _pick_image(images: list) -> Optional[str]:
-    if not images:
-        return None
-    candidates = []
+    if not images: return None
     for img in images:
         if isinstance(img, dict):
             url = img.get("url") or ""
@@ -236,81 +173,53 @@ def _pick_image(images: list) -> Optional[str]:
             desc = ""
         else:
             continue
-        if not url:
-            continue
+        if not url: continue
         url_low = url.lower()
-        if any(bad in url_low for bad in BAD_IMAGE_WORDS):
-            continue
-        if desc and any(bad in desc for bad in BAD_IMAGE_WORDS):
-            continue
-        candidates.append(url)
-    return candidates[0] if candidates else None
+        if any(bad in url_low for bad in BAD_IMAGE_WORDS): continue
+        if desc and any(bad in desc for bad in BAD_IMAGE_WORDS): continue
+        return url
+    return None
 
 
 def _extract_og_image(url: str) -> Optional[str]:
-    if not url:
-        return None
+    if not url: return None
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             resp = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             resp.raise_for_status()
             html = resp.text
-    except Exception as e:
-        print(f"   ⚠️ Не удалось скачать HTML для og:image: {e}")
+    except Exception:
         return None
     m = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', html, re.IGNORECASE)
-    if m:
-        return m.group(1)
+    if m: return m.group(1)
     m = re.search(r'<meta\s+name=["\']twitter:image["\']\s+content=["\']([^"\']+)["\']', html, re.IGNORECASE)
-    if m:
-        return m.group(1)
+    if m: return m.group(1)
     return None
 
 
 def _extract_sku_from_url(url: str) -> Optional[str]:
-    if not url:
-        return None
+    if not url: return None
     m = re.search(r'/product/([a-z0-9]{6})/a/', url, re.IGNORECASE)
-    if m:
-        return m.group(1).upper() + "/A"
+    if m: return m.group(1).upper() + "/A"
     m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
-    if m:
-        return m.group(1).upper() + "/A"
+    if m: return m.group(1).upper() + "/A"
     return None
 
 
 # ============================================================
-# ОСНОВНАЯ ФУНКЦИЯ
+# ОСНОВНАЯ ФУНКЦИЯ (БЕЗ КЭША)
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
     """
-    Ищет страницу с ТТХ.
-    Возвращает СПИСОК из 3-х лучших результатов (DNS, Магазины, Официальные).
+    Возвращает СПИСОК лучших результатов из 3 источников (DNS, магазины, официальный).
+    Если для уровня нет карточек — пропускает его.
     """
-    key = _cache_key(product_name)
-
-    # 1. Кэш (если есть — возвращаем список из одного элемента)
-    cached = db.execute(
-        select(TechSpecCache).where(TechSpecCache.product_key == key)
-    ).scalar_one_or_none()
-    if cached:
-        print(f"   📦 Кэш найден: {product_name}")
-        return [{
-            "url": cached.source_url,
-            "content": cached.raw_content,
-            "image_url": cached.image_url,
-            "sku": _extract_sku_from_url(cached.source_url or ""),
-            "source_level": "cache",
-        }]
-
     search_name = product_name
     if "apple" in product_name.lower() and any(k in product_name.lower() for k in ("band", "loop", "strap")):
         search_name = _normalize_apple_name(product_name)
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
     candidates = []
-    
-    # Мы будем искать по трём направлениям
     queries = {
         "dns": {
             "q": f"{search_name} характеристики",
@@ -319,7 +228,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
         },
         "shop": {
             "q": f"{search_name} характеристики",
-            "domains": ["mvideo.ru", "citilink.ru", "ozon.ru"],
+            "domains": ["mvideo.ru", "citilink.ru", "ozon.ru", "regard.ru", "onlinetrade.ru"],
             "strict_domain": None,
         },
         "official": {
@@ -335,10 +244,10 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             data = _search_tavily(
                 query=cfg["q"],
                 include_domains=cfg["domains"],
-                max_results=3,
+                max_results=5,
             )
         except Exception as e:
-            print(f"      ⚠️ Ошибка запроса к {level}: {e}")
+            print(f"      ⚠️ Ошибка {level}: {e}")
             continue
 
         results = data.get("results") or []
@@ -355,40 +264,56 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             if level == "official" and not _url_matches_product(url, product_name):
                 continue
 
-            content = (r.get("raw_content") or r.get("content") or "")[:10000]
-            if len(content) < 500: # Слишком мало текста
+            content = (r.get("raw_content") or r.get("content") or "")[:15000]
+            if len(content) < 500:
                 continue
-                
+
             candidates.append({
                 "level": level,
                 "url": url,
                 "content": content,
                 "images": images,
-                "score": _score_result(r)
+                "score": _score_result(r),
+                "sku": _extract_sku_from_url(url),
             })
+
+    # Fallback: PDF
+    if not candidates:
+        print(f"   🔎 Tavily: PDF-мануалы...")
+        try:
+            data = _search_tavily(
+                query=f"{search_name} filetype:pdf manual specifications",
+                exclude_domains=SHOP_DOMAINS,
+                max_results=3,
+            )
+            for r in (data.get("results") or []):
+                if _is_bad_url(r.get("url") or ""):
+                    continue
+                content = (r.get("raw_content") or r.get("content") or "")[:15000]
+                candidates.append({
+                    "level": "pdf",
+                    "url": r.get("url"),
+                    "content": content,
+                    "images": data.get("images") or [],
+                    "score": _score_result(r),
+                    "sku": _extract_sku_from_url(r.get("url") or ""),
+                })
+        except Exception as e:
+            print(f"      ⚠️ Ошибка PDF: {e}")
 
     if not candidates:
         print(f"   ❌ Tavily ничего не нашёл для {product_name}")
         return None
 
-    # Оставляем по одному лучшему результату для каждого уровня
+    # Оставляем по одному лучшему на каждый уровень
     best_by_level = {}
     for c in candidates:
         lvl = c["level"]
         if lvl not in best_by_level or c["score"] > best_by_level[lvl]["score"]:
             best_by_level[lvl] = c
 
-    final_results = list(best_by_level.values())
-    
-    # Сохраняем в кэш лучший из них (для будущих запросов, если LLM упадет)
-    best_overall = max(final_results, key=lambda x: x["score"])
-    db.add(TechSpecCache(
-        product_key=key,
-        source_url=best_overall["url"],
-        image_url=_pick_image(best_overall["images"]),
-        raw_content=best_overall["content"],
-    ))
-    db.commit()
+    final = list(best_by_level.values())
+    for c in final:
+        print(f"   ✅ {c['level']} (score={c['score']}): {c['url']}")
 
-    # Возвращаем список для Fusion
-    return final_results
+    return final

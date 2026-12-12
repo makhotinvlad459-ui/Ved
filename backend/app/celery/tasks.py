@@ -965,26 +965,26 @@ def process_tech_spec(session_id: str):
                 print(f"⏭️ Техописание {session_id} уже готово, пропускаем")
                 return {"status": "completed", "session_id": session_id, "message": "already completed"}
 
-            # 1. Tavily (сбор данных из 3 источников)
+            # 1. Tavily — всегда свежий поиск (без кэша)
             from app.services.spec_fetcher import fetch_product_spec, _pick_image
             raws = fetch_product_spec(db, session.product_name)
             if not raws:
                 session.status = "error"
-                session.errors = "Не удалось найти официальную страницу с ТТХ"
+                session.errors = "Не удалось найти данные в интернете"
                 db.commit()
                 return {"error": "Spec not found", "session_id": session_id}
 
-            # Берем лучший источник для ссылки и картинки
+            # Лучший источник по длине контента (для ссылки и картинки)
             best_raw = max(raws, key=lambda x: len(x.get("content", "")))
             session.source_url = best_raw["url"]
             session.image_url = _pick_image(best_raw.get("images", []))
             
-            # Склеиваем все тексты в один контекст для LLM
+            # Склеиваем все тексты для LLM
             combined_content = "\n\n---\n\n".join([
                 f"ИСТОЧНИК ({r['level']}): {r['url']}\n{r['content']}" 
                 for r in raws
             ])
-            session.raw_content = combined_content[:25000]  # Лимит контекста
+            session.raw_content = combined_content[:30000]  # Лимит контекста
             db.commit()
 
             # 2. LLM → JSON (Fusion)
@@ -1019,7 +1019,7 @@ def process_tech_spec(session_id: str):
             fusion_instruction = """
 Твоя задача — объединить данные из всех источников в ОДИН идеальный JSON.
 Если в одном источнике данных нет, а в другом есть — бери из того, где есть.
-Если данные противоречат друг другу, выбирай те, что больше похожи на официальные характеристики.
+Если данные противоречат друг другу, выбирай те, что больше похожи на официальные характеристики (источник "official" или "dns").
 """
 
             structured = None
@@ -1047,9 +1047,6 @@ def process_tech_spec(session_id: str):
                                 "type": "json_schema",
                                 "json_schema": json_schema,
                             },
-                            "provider": {
-                                "require_parameters": True
-                            }
                         },
                         timeout=120.0,
                     )
@@ -1064,9 +1061,8 @@ def process_tech_spec(session_id: str):
                         raise ValueError("LLM оборвал ответ (finish_reason=length)")
 
                     if not content:
-                        raise ValueError("LLM вернул пустой ответ (content=null)")
+                        raise ValueError("LLM вернул пустой ответ")
 
-                    # Чистим markdown-обёртки
                     if content.startswith("```"):
                         content = content.split("```")[1]
                         if content.startswith("json"):
@@ -1089,7 +1085,7 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise Exception(session.errors)
 
-            # Пост-обработка (fallback для пустых полей)
+            # Пост-обработка: fallback-значения
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
@@ -1120,12 +1116,17 @@ def process_tech_spec(session_id: str):
                 elif "dyson" in pn:
                     structured["Производитель"] = "Dyson Ltd., Великобритания"
 
-            if raw.get("sku") and structured.get("Модель/артикул") in (None, "", "Не указано"):
-                structured["Модель/артикул"] = raw["sku"]
+            # Артикул: из названия товара или из лучшего источника
+            if structured.get("Модель/артикул") in (None, "", "Не указано"):
+                art_match = _re.search(r'\(([A-Z0-9]{4,}[A-Z0-9/]+)\)', session.product_name)
+                if art_match:
+                    structured["Модель/артикул"] = art_match.group(1)
+                elif best_raw.get("sku"):
+                    structured["Модель/артикул"] = best_raw["sku"]
 
             art = structured.get("Модель/артикул", "")
             if isinstance(art, str) and _re.fullmatch(r'\s*\d+\s*(ГБ|GB|Gb|ТБ|TB|Tb)\s*', art):
-                structured["Модель/артикул"] = raw.get("sku") or "Не указано"
+                structured["Модель/артикул"] = best_raw.get("sku") or "Не указано"
 
             session.structured_json = _json.dumps(structured, ensure_ascii=False)
 
