@@ -1031,10 +1031,7 @@ def process_tech_spec(session_id: str):
                                 {"role": "user", "content": user_content},
                             ],
                             "max_tokens": 8000,
-                            "response_format": {
-                                "type": "json_schema",
-                                "json_schema": json_schema,
-                            },
+                            
                         },
                         timeout=90.0,
                     )
