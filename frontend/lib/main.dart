@@ -17,6 +17,7 @@ import 'screens/declaration_screen.dart';
 //import 'screens/far_east_screen.dart';
 import 'screens/ai_assistant_screen.dart';
 import 'screens/apple_catalog_screen.dart'; 
+import 'screens/tech_spec_screen.dart';
 
 void main() {
   runApp(const MyApp());
@@ -92,6 +93,7 @@ class MyApp extends StatelessWidget {
               //'/far-east': (context) => const FarEastScreen(),
               '/ai-assistant': (context) => const AiAssistantScreen(),
               '/apple-catalog': (context) => const AppleCatalogScreen(),
+              '/tech-spec': (context) => const TechSpecScreen(),
             },
           );
         },

@@ -903,4 +903,34 @@ class ApiService {
     throw Exception('Ошибка загрузки справочника Apple: $e');
   }
 }
+
+  // ============================================================
+  // 15. ТЕХОПИСАНИЯ ДЛЯ ТАМОЖНИ
+  // ============================================================
+
+  Future<Map<String, dynamic>> createTechSpec({
+    required String productName,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/tech-spec/create',
+        data: {'product_name': productName},
+        options: Options(
+          receiveTimeout: const Duration(seconds: 30),
+        ),
+      );
+      return response.data;
+    } catch (e) {
+      throw Exception('Ошибка создания техописания: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> getTechSpecStatus(String sessionId) async {
+    try {
+      final response = await _dio.get('/tech-spec/$sessionId');
+      return response.data;
+    } catch (e) {
+      throw Exception('Ошибка получения статуса техописания: $e');
+    }
+  }
 }

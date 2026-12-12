@@ -159,7 +159,7 @@ class HomeScreen extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 32),
-                          
+
                           // === НОВАЯ СЕТКА (КОМПАС + НОВОСТИ) ===
                           IntrinsicHeight(
                             child: Row(
@@ -173,7 +173,9 @@ class HomeScreen extends StatelessWidget {
                                       color: Theme.of(context).cardColor,
                                       borderRadius: BorderRadius.circular(24),
                                       border: Border.all(
-                                        color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+                                        color: isDark
+                                            ? Colors.grey.shade800
+                                            : Colors.grey.shade200,
                                       ),
                                     ),
                                     child: const Center(
@@ -222,11 +224,11 @@ class HomeScreen extends StatelessWidget {
                         route: '/declaration',
                       ),
                       _ServiceItem(
-  icon: Icons.devices_other,
-  title: 'Справочник Apple',
-  color: Colors.indigo,
-  route: '/apple-catalog',
-),
+                        icon: Icons.devices_other,
+                        title: 'Справочник Apple',
+                        color: Colors.indigo,
+                        route: '/apple-catalog',
+                      ),
                       _ServiceItem(
                         icon: Icons.inventory_2_outlined,
                         title: 'Packing List',
@@ -244,6 +246,22 @@ class HomeScreen extends StatelessWidget {
                         title: 'For Alice',
                         color: Colors.green,
                         route: '/for-alice',
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 32),
+
+                  // ============ ГРУППА: ТАМОЖНЯ (НОВАЯ) ============
+                  const _GroupLabel(label: 'ТАМОЖНЯ'),
+                  const SizedBox(height: 12),
+                  const _ResponsiveGrid(
+                    items: [
+                      _ServiceItem(
+                        icon: Icons.description_outlined,
+                        title: 'Техописания',
+                        color: Colors.cyan,
+                        route: '/tech-spec',
                       ),
                     ],
                   ),
