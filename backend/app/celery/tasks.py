@@ -1025,8 +1025,9 @@ def process_tech_spec(session_id: str):
                             {"role": "system", "content": TECH_SPEC_SYSTEM_PROMPT},
                             {"role": "user", "content": user_content},
                         ],
-                        "max_tokens": 3000,  # Увеличили запас
-                        "reasoning": {"enabled": False},  # Отключаем размышления
+                        "max_tokens": 4000,
+                        # ВАЖНО: отключаем мышление через effort: "none"
+                        "reasoning": {"effort": "none"},
                         "response_format": {
                             "type": "json_schema",
                             "json_schema": json_schema,
@@ -1039,15 +1040,15 @@ def process_tech_spec(session_id: str):
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                
+
                 choice = data["choices"][0]
                 finish_reason = choice.get("finish_reason")
                 content = (choice["message"].get("content") or "").strip()
 
-                # ⚠️ ВАЖНО: проверяем, не оборвался ли ответ
+                # Проверяем, не оборвался ли ответ
                 if finish_reason == "length":
                     raise ValueError(
-                        f"LLM оборвал ответ на лимите токенов (max_tokens=3000). "
+                        f"LLM оборвал ответ на лимите токенов (max_tokens=4000). "
                         f"Попробуйте увеличить max_tokens или сократить текст."
                     )
 
