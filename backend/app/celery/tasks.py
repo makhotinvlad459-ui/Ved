@@ -988,7 +988,6 @@ def process_tech_spec(session_id: str):
 
             user_content = (raw["content"] or "")[:8000]
 
-            # JSON-схема — OpenRouter принудительно вернёт именно такой JSON
             json_schema = {
                 "name": "tech_spec",
                 "strict": True,
@@ -1027,11 +1026,14 @@ def process_tech_spec(session_id: str):
                             {"role": "user", "content": user_content},
                         ],
                         "max_tokens": 2000,
-                        "temperature": 0.1,
+                        "reasoning": {"enabled": False},
                         "response_format": {
                             "type": "json_schema",
                             "json_schema": json_schema,
                         },
+                        "provider": {
+                            "require_parameters": True
+                        }
                     },
                     timeout=90.0,
                 )
@@ -1048,7 +1050,6 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise
 
-            # С response_format модель обязана вернуть валидный JSON — парсим сразу
             try:
                 structured = _json.loads(content)
             except _json.JSONDecodeError as e:
@@ -1057,11 +1058,10 @@ def process_tech_spec(session_id: str):
                 db.commit()
                 raise
 
-            # === Пост-обработка: Наименование ===
+            # Пост-обработка
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
-            # === Пост-обработка: Производитель по бренду ===
             if structured.get("Производитель") in (None, "", "Не указано"):
                 pn = session.product_name.lower()
                 if "apple" in pn:
@@ -1070,29 +1070,13 @@ def process_tech_spec(session_id: str):
                     structured["Производитель"] = "Samsung Electronics, Южная Корея"
                 elif "dyson" in pn:
                     structured["Производитель"] = "Dyson Ltd., Великобритания"
-                elif "lenovo" in pn:
-                    structured["Производитель"] = "Lenovo Group, Китай"
-                elif "xiaomi" in pn:
-                    structured["Производитель"] = "Xiaomi Corporation, Китай"
-                elif "huawei" in pn:
-                    structured["Производитель"] = "Huawei Technologies, Китай"
-                elif "sony" in pn:
-                    structured["Производитель"] = "Sony Corporation, Япония"
-                elif "google" in pn:
-                    structured["Производитель"] = "Google LLC, США"
-                elif "microsoft" in pn:
-                    structured["Производитель"] = "Microsoft Corporation, США"
 
-            # === Пост-обработка: артикул из URL, если LLM не нашёл ===
             if raw.get("sku") and structured.get("Модель/артикул") in (None, "", "Не указано"):
                 structured["Модель/артикул"] = raw["sku"]
-                print(f"   🏷️ Подставили SKU из URL: {raw['sku']}")
 
-            # === Пост-обработка: если в артикуле объём памяти — заменить ===
             art = structured.get("Модель/артикул", "")
             if isinstance(art, str) and _re.fullmatch(r'\s*\d+\s*(ГБ|GB|Gb|ТБ|TB|Tb)\s*', art):
                 structured["Модель/артикул"] = raw.get("sku") or "Не указано"
-                print(f"   ⚠️ LLM положил объём памяти в артикул — заменили на {structured['Модель/артикул']}")
 
             session.structured_json = _json.dumps(structured, ensure_ascii=False)
 
