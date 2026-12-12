@@ -2,14 +2,14 @@
 """
 Сервис поиска технических характеристик через Tavily.
 Приоритет:
-  1. DNS-shop.ru и другие магазины (там всегда есть таблицы характеристик)
-  2. Официальные страницы производителей (кроме "buy" страниц)
-  3. Поддержка Apple
+  1. DNS-shop.ru (и другие магазины) — ВСЕГДА первый шаг.
+  2. Официальные страницы производителей (apple.com, samsung.com и т.д.)
+  3. Официальные страницы поддержки (support.apple.com)
   4. PDF-мануалы
 
 Дополнительно:
   - Нормализация названий Apple (ремешки)
-  - Фильтр URL: отсекаем страницы "buy", "shop/buy", "конфигуратор"
+  - Фильтр URL: отсекаем страницы "buy", "shop/buy", "liquid-retina"
   - Извлечение og:image и SKU
   - Кэш в БД
 """
@@ -30,7 +30,6 @@ TAVILY_URL = "https://api.tavily.com/search"
 # ============================================================
 # ДОМЕНЫ
 # ============================================================
-# 1. Магазины (приоритет 1)
 SHOP_DOMAINS = [
     "dns-shop.ru",
     "citilink.ru",
@@ -43,7 +42,6 @@ SHOP_DOMAINS = [
     "onlinetrade.ru",
 ]
 
-# 2. Официальные производители (приоритет 2)
 PRODUCT_DOMAINS = [
     "www.apple.com",
     "apple.com",
@@ -86,10 +84,7 @@ BAD_IMAGE_WORDS = (
     "arrow", "badge", "label", "sticker",
 )
 
-# Плохие URL, на которых нет ТТХ
-BAD_URL_PATTERNS = (
-    "/buy-", "/shop/buy", "конфигуратор", "configure", "order",
-)
+BAD_URL_PATTERNS = ("/buy-", "/shop/buy", "liquid-retina", "display/specs", "configure")
 
 
 # ============================================================
@@ -115,38 +110,30 @@ def _normalize_apple_name(name: str) -> str:
 # ФИЛЬТР URL
 # ============================================================
 def _is_bad_url(url: str) -> bool:
-    """Отсекает страницы-конфигураторы, где нет ТТХ."""
     u = url.lower()
     return any(bad in u for bad in BAD_URL_PATTERNS)
 
 
 def _url_matches_product(url: str, product_name: str) -> bool:
-    """Проверяет, что URL соответствует типу товара и это не конфигуратор."""
     if _is_bad_url(url):
         return False
-
     u = url.lower()
     p = product_name.lower()
 
-    # Ремешки
     if any(k in p for k in ("band", "loop", "strap")):
         if not any(k in u for k in ("band", "loop", "strap", "shop/product")):
             return False
         return True
 
-    # Часы (не ремешки)
     if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
         return "watch-series" in u or "apple-watch" in u or "/watch/" in u
 
-    # Ноутбуки
     if "macbook" in p:
         return "macbook" in u
 
-    # iPhone
     if "iphone" in p:
         return "iphone" in u
 
-    # iPad
     if "ipad" in p:
         return "ipad" in u
 
@@ -232,10 +219,10 @@ def _extract_og_image(url: str) -> Optional[str]:
 def _extract_sku_from_url(url: str) -> Optional[str]:
     if not url:
         return None
-    m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
+    m = re.search(r'/product/([a-z0-9]{6})/a/', url, re.IGNORECASE)
     if m:
         return m.group(1).upper() + "/A"
-    m = re.search(r'/([a-z]{2,3}\d{3,5}[a-z]{0,2})/a/', url, re.IGNORECASE)
+    m = re.search(r'/product/([a-z0-9]+)/a/', url, re.IGNORECASE)
     if m:
         return m.group(1).upper() + "/A"
     return None
@@ -267,40 +254,53 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[dict]:
         search_name = _normalize_apple_name(product_name)
         print(f"   🔄 Нормализация Apple: '{product_name}' → '{search_name}'")
 
-    source_level = "shop"
-
-    # Уровень 1: DNS и магазины
-    print(f"   🔎 Tavily (1/4): магазины (DNS, Citilink...)...")
+    # ========================================================
+    # УРОВЕНЬ 1: DNS (ВСЕГДА ПЕРВЫЙ)
+    # ========================================================
+    print(f"   🔎 Tavily (1/4): DNS-магазин...")
     data = _search_tavily(
         query=f"{search_name} характеристики",
-        include_domains=SHOP_DOMAINS,
+        include_domains=["dns-shop.ru"],
         max_results=5,
     )
     results = data.get("results") or []
+    print(f"      DNS результатов: {len(results)}")
+    if results:
+        print(f"      DNS URL: {[r.get('url') for r in results[:2]]}")
 
-    # Уровень 2: Официальные сайты (отсекаем "buy")
+    # ========================================================
+    # УРОВЕНЬ 2: Другие магазины
+    # ========================================================
     if not results:
-        print(f"   🔎 Tavily (2/4): официальные сайты производителей...")
+        print(f"   🔎 Tavily (2/4): другие магазины...")
+        data = _search_tavily(
+            query=f"{search_name} характеристики",
+            include_domains=[d for d in SHOP_DOMAINS if d != "dns-shop.ru"],
+            max_results=5,
+        )
+        results = data.get("results") or []
+        print(f"      Магазины результатов: {len(results)}")
+        source_level = "shop"
+    else:
+        source_level = "dns"
+
+    # ========================================================
+    # УРОВЕНЬ 3: Официальные сайты
+    # ========================================================
+    if not results:
+        print(f"   🔎 Tavily (3/4): официальные сайты...")
         data = _search_tavily(
             query=f"{search_name} technical specifications",
             include_domains=PRODUCT_DOMAINS,
             max_results=5,
         )
         results = [r for r in data.get("results", []) if _url_matches_product(r.get("url", ""), product_name)]
+        print(f"      Официальных результатов: {len(results)}")
         source_level = "official"
 
-    # Уровень 3: Поддержка
-    if not results:
-        print(f"   🔎 Tavily (3/4): support.apple.com...")
-        data = _search_tavily(
-            query=f"{search_name} technical specifications",
-            include_domains=SUPPORT_DOMAINS,
-            max_results=3,
-        )
-        results = data.get("results") or []
-        source_level = "support"
-
-    # Уровень 4: PDF
+    # ========================================================
+    # УРОВЕНЬ 4: PDF-мануалы / поддержка
+    # ========================================================
     if not results:
         print(f"   🔎 Tavily (4/4): PDF-мануалы...")
         data = _search_tavily(
