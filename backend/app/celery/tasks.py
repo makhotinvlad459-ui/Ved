@@ -3,7 +3,7 @@ import os
 import re
 import traceback
 from datetime import datetime, timedelta, timezone
-
+from typing import Optional, List, Dict
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_process_shutdown
 from sqlalchemy import create_engine, select, or_
