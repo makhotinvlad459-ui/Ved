@@ -86,15 +86,26 @@ def _url_matches_product(url: str, product_name: str) -> bool:
     u = url.lower()
     p = product_name.lower()
 
+    # Ремешки — только ремешки
     if any(k in p for k in ("band", "loop", "strap")):
         return any(k in u for k in ("band", "loop", "strap", "shop/product"))
 
+    # Часы — только часы
     if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
         return "watch-series" in u or "apple-watch" in u or "/watch/" in u
 
+    # Ноутбуки
     if "macbook" in p: return "macbook" in u
+    if "ноутбук" in p or "laptop" in p: return "noutbuk" in u or "laptop" in u
+
+    # Телефоны
     if "iphone" in p: return "iphone" in u
+    if "смартфон" in p or "телефон" in p: return "smartfon" in u or "telefon" in u
+
+    # Планшеты
     if "ipad" in p: return "ipad" in u
+    if "планшет" in p: return "planshet" in u
+
     return True
 
 
@@ -259,6 +270,20 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             if is_band:
                 if "watch" in url_low and not any(k in url_low for k in ("band", "loop", "strap", "shop/product")):
                     print(f"      ⏭️ Пропуск (часы, а не ремешок): {url}")
+                    continue
+
+            # Проверка на соответствие типа товара (для не-Apple)
+            p_low = product_name.lower()
+            # Если ищем не ноутбук, а нашли ноутбук — отбрасываем
+            if not any(k in p_low for k in ("ноутбук", "laptop", "macbook", "notebook")):
+                if any(k in url_low for k in ("noutbuk", "laptop", "notebook", "macbook")):
+                    print(f"      ⏭️ Пропуск (нашли ноутбук, а ищем другое): {url}")
+                    continue
+            
+            # Если ищем не телефон, а нашли телефон — отбрасываем
+            if not any(k in p_low for k in ("смартфон", "телефон", "iphone", "smartphone")):
+                if any(k in url_low for k in ("smartfon", "telefon", "iphone", "smartphone")):
+                    print(f"      ⏭️ Пропуск (нашли телефон, а ищем другое): {url}")
                     continue
 
             content = (r.get("raw_content") or r.get("content") or "")[:15000]
