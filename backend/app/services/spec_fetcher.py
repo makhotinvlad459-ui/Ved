@@ -26,12 +26,6 @@ SHOP_DOMAINS = [
     "dns-shop.ru",
     "citilink.ru",
     "mvideo.ru",
-    "ozon.ru",
-    "wildberries.ru",
-    "eldorado.ru",
-    "technopark.ru",
-    "regard.ru",
-    "onlinetrade.ru",
 ]
 
 # Широкий список как fallback, если не удалось найти официальный домен
@@ -241,6 +235,7 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
     """
     Возвращает СПИСОК лучших результатов из 3 источников.
     Официальный домен определяется автоматически через поиск.
+    Фильтрация по типу товара — и по URL, и по содержимому страницы.
     """
     search_name = product_name
     is_band = any(k in product_name.lower() for k in ("band", "loop", "strap"))
@@ -296,10 +291,13 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             url = r.get("url") or ""
             url_low = url.lower()
 
+            # Фильтр по строгому домену (для DNS)
             if cfg["strict_domain"] and cfg["strict_domain"] not in url_low:
                 continue
+            # Для магазинов — только карточки /product/
             if level in ("dns", "shop") and "/product/" not in url_low:
                 continue
+            # Для официальных — проверка по URL
             if level == "official" and not _url_matches_product(url, product_name):
                 continue
 
@@ -309,20 +307,45 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
                     print(f"      ⏭️ Пропуск (часы, а не ремешок): {url}")
                     continue
 
-            # Проверка на соответствие типа товара
-            p_low = product_name.lower()
-            if not any(k in p_low for k in ("ноутбук", "laptop", "macbook", "notebook")):
-                if any(k in url_low for k in ("noutbuk", "laptop", "notebook", "macbook")):
-                    print(f"      ⏭️ Пропуск (нашли ноутбук, а ищем другое): {url}")
-                    continue
-            if not any(k in p_low for k in ("смартфон", "телефон", "iphone", "smartphone")):
-                if any(k in url_low for k in ("smartfon", "telefon", "iphone", "smartphone")):
-                    print(f"      ⏭️ Пропуск (нашли телефон, а ищем другое): {url}")
-                    continue
-
+            # Получаем контент страницы заранее (для проверки по тексту)
             content = (r.get("raw_content") or r.get("content") or "")[:15000]
             if len(content) < 500:
                 continue
+            content_low = content.lower()
+
+            p_low = product_name.lower()
+
+            # --- Проверка по URL (как было) ---
+            if not any(k in p_low for k in ("ноутбук", "laptop", "macbook", "notebook")):
+                if any(k in url_low for k in ("noutbuk", "laptop", "notebook", "macbook")):
+                    print(f"      ⏭️ Пропуск (ноутбук по URL): {url}")
+                    continue
+            if not any(k in p_low for k in ("смартфон", "телефон", "iphone", "smartphone")):
+                if any(k in url_low for k in ("smartfon", "telefon", "iphone", "smartphone")):
+                    print(f"      ⏭️ Пропуск (телефон по URL): {url}")
+                    continue
+
+            # --- Проверка по КОНТЕНТУ (новое) ---
+            # Если ищем НЕ ноутбук, а в тексте есть "ноутбук" и "процессор/ssd" — отбрасываем
+            if not any(k in p_low for k in ("ноутбук", "laptop", "macbook", "notebook")):
+                if ("ноутбук" in content_low or "laptop" in content_low) and \
+                   ("процессор" in content_low or "ssd" in content_low or "видеокарта" in content_low):
+                    print(f"      ⏭️ Пропуск (ноутбук по тексту): {url}")
+                    continue
+
+            # Если ищем НЕ телефон, а в тексте есть "смартфон" и "аккумулятор/экран" — отбрасываем
+            if not any(k in p_low for k in ("смартфон", "телефон", "iphone", "smartphone")):
+                if ("смартфон" in content_low or "smartphone" in content_low) and \
+                   ("аккумулятор" in content_low or "экран" in content_low):
+                    print(f"      ⏭️ Пропуск (телефон по тексту): {url}")
+                    continue
+
+            # Если ищем НЕ часы/ремешок, а в тексте есть "apple watch" и "ремешок" — отбрасываем
+            if not any(k in p_low for k in ("watch", "часы", "band", "loop", "strap")):
+                if ("apple watch" in content_low or "смарт-часы" in content_low) and \
+                   ("ремешок" in content_low or "ремень" in content_low):
+                    print(f"      ⏭️ Пропуск (часы/ремешок по тексту): {url}")
+                    continue
 
             candidates.append({
                 "level": level,
