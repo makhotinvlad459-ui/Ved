@@ -910,11 +910,19 @@ class ApiService {
 
   Future<Map<String, dynamic>> createTechSpec({
     required String productName,
+    String? officialDomain, // ← новое поле
   }) async {
     try {
+      final data = <String, dynamic>{
+        'product_name': productName,
+      };
+      if (officialDomain != null && officialDomain.isNotEmpty) {
+        data['official_domain'] = officialDomain;
+      }
+
       final response = await _dio.post(
         '/tech-spec/create',
-        data: {'product_name': productName},
+        data: data,
         options: Options(
           receiveTimeout: const Duration(seconds: 30),
         ),
