@@ -15,6 +15,7 @@ class TechSpecScreen extends StatefulWidget {
 
 class _TechSpecScreenState extends State<TechSpecScreen> {
   final TextEditingController _controller = TextEditingController();
+  final TextEditingController _domainController = TextEditingController(); // ← новое поле
   final ScrollController _scrollController = ScrollController();
 
   bool _isLoading = false;
@@ -23,18 +24,20 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
   String? _error;
   String _status = 'idle'; // idle, pending, completed, error
 
-  // История за текущую сессию (только в памяти)
   final List<_HistoryItem> _history = [];
 
   @override
   void dispose() {
     _controller.dispose();
+    _domainController.dispose(); // ← не забываем
     _scrollController.dispose();
     super.dispose();
   }
 
   Future<void> _generate() async {
     final name = _controller.text.trim();
+    final domain = _domainController.text.trim(); // ← читаем домен
+
     if (name.isEmpty) {
       setState(() => _error = 'Введите название товара');
       return;
@@ -49,7 +52,10 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
 
     try {
       final api = context.read<ApiService>();
-      final res = await api.createTechSpec(productName: name);
+      final res = await api.createTechSpec(
+        productName: name,
+        officialDomain: domain.isNotEmpty ? domain : null,
+      );
       final sid = res['session_id'] as String;
 
       setState(() {
@@ -72,7 +78,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
 
   Future<void> _pollStatus(String sessionId, String productName) async {
     final api = context.read<ApiService>();
-    const maxAttempts = 60; // ~3 минуты
+    const maxAttempts = 60;
     for (int i = 0; i < maxAttempts; i++) {
       await Future.delayed(const Duration(seconds: 3));
       if (!mounted) return;
@@ -101,10 +107,8 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
           return;
         }
 
-        // pending — продолжаем опрос
         setState(() => _status = st);
       } catch (e) {
-        // сетевая ошибка — пробуем ещё
         continue;
       }
     }
@@ -126,7 +130,6 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
   }
 
   void _download(String url) {
-    // Открываем PDF в новой вкладке (или скачиваем)
     final base = ApiService.baseUrl.split('/api/v1').first;
     final fullUrl = url.startsWith('http') ? url : '$base$url';
     html.window.open(fullUrl, '_blank');
@@ -153,7 +156,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // ============ ЗАГОЛОВОК ============
+                  // Заголовок
                   const Text(
                     'Техническое описание товара',
                     style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
@@ -168,7 +171,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                   ),
                   const SizedBox(height: 24),
 
-                  // ============ ИНПУТ ============
+                  // Контейнер с формой
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
@@ -181,11 +184,11 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        // Поле "Название"
                         TextField(
                           controller: _controller,
                           enabled: !_isLoading,
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => _generate(),
+                          textInputAction: TextInputAction.next,
                           decoration: InputDecoration(
                             hintText: 'Например: Apple iPhone 18 Pro Max',
                             prefixIcon: const Icon(Icons.search),
@@ -198,10 +201,32 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                                 : Colors.grey.shade50,
                           ),
                         ),
+                        const SizedBox(height: 12),
+
+                        // Поле "Официальный домен"
+                        TextField(
+                          controller: _domainController,
+                          enabled: !_isLoading,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _generate(),
+                          decoration: InputDecoration(
+                            hintText: 'Официальный домен (необязательно). Например: shiftrobotics.io',
+                            prefixIcon: const Icon(Icons.link),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            filled: true,
+                            fillColor: isDark
+                                ? Colors.grey.shade900
+                                : Colors.grey.shade50,
+                          ),
+                        ),
                         const SizedBox(height: 8),
+
+                        // Подсказка
                         Text(
                           'Совет: вводите название без цвета и объёма памяти. '
-                          'Например: "Apple iPhone 18 Pro Max" или "Apple Mac mini M4".',
+                          'Если знаете официальный сайт — укажите домен (например, apple.com).',
                           style: TextStyle(
                             fontSize: 12,
                             color: isDark
@@ -210,6 +235,8 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
+
+                        // Кнопка "Сгенерировать"
                         Row(
                           children: [
                             Expanded(
@@ -246,7 +273,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
 
                   const SizedBox(height: 20),
 
-                  // ============ ОШИБКА ============
+                  // Ошибка
                   if (_error != null) ...[
                     Container(
                       padding: const EdgeInsets.all(14),
@@ -274,7 +301,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                     const SizedBox(height: 16),
                   ],
 
-                  // ============ РЕЗУЛЬТАТ ============
+                  // Результат
                   if (_status == 'completed' && _resultUrl != null) ...[
                     Container(
                       padding: const EdgeInsets.all(20),
@@ -342,7 +369,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
                     const SizedBox(height: 20),
                   ],
 
-                  // ============ ИСТОРИЯ ============
+                  // История
                   if (_history.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -386,7 +413,7 @@ class _TechSpecScreenState extends State<TechSpecScreen> {
 class _HistoryItem {
   final String name;
   final String sessionId;
-  final String status; // pending, completed, error
+  final String status;
 
   _HistoryItem({
     required this.name,

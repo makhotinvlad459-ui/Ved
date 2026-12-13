@@ -947,7 +947,7 @@ def sync_apple_models_task():
 # process_tech_spec
 # ============================================================
 @celery_app.task(name="process_tech_spec")
-def process_tech_spec(session_id: str):
+def process_tech_spec(session_id: str, official_domain: Optional[str] = None):
     print(f"🔄 Начинаем техописание {session_id}")
 
     try:
@@ -965,9 +965,9 @@ def process_tech_spec(session_id: str):
                 print(f"⏭️ Техописание {session_id} уже готово, пропускаем")
                 return {"status": "completed", "session_id": session_id, "message": "already completed"}
 
-            # 1. Tavily — всегда свежий поиск (без кэша)
+            # 1. Tavily — передаём official_domain
             from app.services.spec_fetcher import fetch_product_spec, _pick_image, _extract_og_image
-            raws = fetch_product_spec(db, session.product_name)
+            raws = fetch_product_spec(db, session.product_name, official_domain)
             if not raws:
                 session.status = "error"
                 session.errors = "Не удалось найти данные в интернете"
@@ -1108,7 +1108,6 @@ def process_tech_spec(session_id: str):
             if structured.get("Наименование") in (None, "", "Не указано"):
                 structured["Наименование"] = session.product_name
 
-            # Если это ремешок, но LLM вернул часы — исправляем
             if any(k in session.product_name.lower() for k in ("band", "loop", "strap")):
                 if "watch" in structured.get("Наименование", "").lower() and "band" not in structured.get("Наименование", "").lower():
                     structured["Наименование"] = session.product_name
@@ -1125,6 +1124,8 @@ def process_tech_spec(session_id: str):
                     structured["Назначение"] = "Планшетный компьютер для работы с контентом, чтения, просмотра видео и работы с приложениями"
                 elif "watch" in pn or "часы" in pn:
                     structured["Назначение"] = "Умные часы для отслеживания активности, здоровья и уведомлений"
+                elif "ролики" in pn or "moonwalkers" in pn or "skates" in pn:
+                    structured["Назначение"] = "Средство индивидуальной мобильности (умная обувь) для ускорения ходьбы"
 
             if structured.get("Материал") in (None, "", "Не указано"):
                 pn = session.product_name.lower()
@@ -1141,8 +1142,9 @@ def process_tech_spec(session_id: str):
                     structured["Производитель"] = "Samsung Electronics, Южная Корея"
                 elif "dyson" in pn:
                     structured["Производитель"] = "Dyson Ltd., Великобритания"
+                elif "shift robotics" in pn or "moonwalkers" in pn:
+                    structured["Производитель"] = "Shift Robotics, Inc., США"
 
-            # Артикул
             if structured.get("Модель/артикул") in (None, "", "Не указано"):
                 art_match = _re.search(r'\(([A-Z0-9]{4,}[A-Z0-9/]+)\)', session.product_name)
                 if art_match:

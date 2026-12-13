@@ -21,6 +21,7 @@ router = APIRouter(prefix="/tech-spec", tags=["Tech Spec"])
 
 class CreateRequest(BaseModel):
     product_name: str = Field(..., min_length=1, max_length=500)
+    official_domain: Optional[str] = Field(None, max_length=255)  # ← новое поле
 
 
 class StatusResponse(BaseModel):
@@ -48,7 +49,8 @@ async def create_tech_spec(data: CreateRequest, db: AsyncSession = Depends(get_d
     db.add(session)
     await db.commit()
 
-    process_tech_spec.delay(session_id)
+    # Передаём official_domain вторым аргументом
+    process_tech_spec.delay(session_id, data.official_domain)
 
     return StatusResponse(session_id=session_id, status="pending")
 

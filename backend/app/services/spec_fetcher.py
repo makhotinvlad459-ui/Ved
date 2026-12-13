@@ -2,9 +2,9 @@
 """
 Сервис поиска технических характеристик через Tavily.
 Логика:
-  1. LLM определяет категорию товара (на русском).
-  2. Tavily ищет в 3 источниках (DNS, магазины, официальный сайт).
-  3. Результаты фильтруются по URL и по содержимому (на русском и английском).
+  1. Если пользователь указал official_domain — ищем строго на нём.
+  2. Иначе LLM определяет категорию, и мы ищем в 3 источниках (DNS, магазины, официальный).
+  3. Результаты фильтруются по URL и по содержимому (рус/англ).
 """
 import os
 import re
@@ -49,85 +49,39 @@ QUALITY_KEYWORDS = (
     "dimension", "resolution", "material", "port", "chip", "core",
 )
 
-# Двуязычный словарь "чужих" слов для каждой категории
 FOREIGN_WORDS = {
-    "ноутбук": [
-        "наушники", "колонка", "корпус", "ролики", "стайлер", "пылесос", "мышь", "клавиатура",
-        "headphones", "speaker", "case", "stroller", "styler", "vacuum", "mouse", "keyboard",
-    ],
-    "смартфон": [
-        "ноутбук", "колонка", "корпус", "ролики", "стайлер", "пылесос", "мышь",
-        "laptop", "notebook", "speaker", "case", "stroller", "styler", "vacuum", "mouse",
-    ],
-    "наушники": [
-        "ноутбук", "корпус", "ролики", "стайлер", "пылесос", "смартфон", "часы",
-        "laptop", "notebook", "case", "stroller", "styler", "vacuum", "smartphone", "watch",
-    ],
-    "часы": [
-        "ноутбук", "корпус", "ролики", "стайлер", "пылесос", "наушники", "смартфон",
-        "laptop", "notebook", "case", "stroller", "styler", "vacuum", "headphones", "smartphone",
-    ],
-    "колонка": [
-        "ноутбук", "корпус", "ролики", "стайлер", "пылесос", "наушники", "смартфон",
-        "laptop", "notebook", "case", "stroller", "styler", "vacuum", "headphones", "smartphone",
-    ],
-    "ролики": [
-        "ноутбук", "корпус", "стайлер", "пылесос", "наушники", "смартфон", "часы",
-        "laptop", "notebook", "case", "styler", "vacuum", "headphones", "smartphone", "watch",
-    ],
-    "стайлер": [
-        "ноутбук", "корпус", "ролики", "наушники", "смартфон", "часы",
-        "laptop", "notebook", "case", "stroller", "headphones", "smartphone", "watch",
-    ],
-    "корпус": [
-        "ноутбук", "ролики", "стайлер", "наушники", "смартфон", "часы",
-        "laptop", "notebook", "stroller", "styler", "headphones", "smartphone", "watch",
-    ],
-    "блок питания": [
-        "ноутбук", "корпус", "ролики", "стайлер", "наушники", "смартфон", "часы",
-        "laptop", "notebook", "case", "stroller", "styler", "headphones", "smartphone", "watch",
-    ],
+    "ноутбук": ["наушники", "колонка", "корпус", "ролики", "стайлер", "пылесос", "мышь", "клавиатура", "headphones", "speaker", "case", "stroller", "styler", "vacuum", "mouse", "keyboard"],
+    "смартфон": ["ноутбук", "колонка", "корпус", "ролики", "стайлер", "пылесос", "мышь", "laptop", "notebook", "speaker", "case", "stroller", "styler", "vacuum", "mouse"],
+    "наушники": ["ноутбук", "корпус", "ролики", "стайлер", "пылесос", "смартфон", "часы", "laptop", "notebook", "case", "stroller", "styler", "vacuum", "smartphone", "watch"],
+    "часы": ["ноутбук", "корпус", "ролики", "стайлер", "пылесос", "наушники", "смартфон", "laptop", "notebook", "case", "stroller", "styler", "vacuum", "headphones", "smartphone"],
+    "колонка": ["ноутбук", "корпус", "ролики", "стайлер", "пылесос", "наушники", "смартфон", "laptop", "notebook", "case", "stroller", "styler", "vacuum", "headphones", "smartphone"],
+    "ролики": ["ноутбук", "корпус", "стайлер", "пылесос", "наушники", "смартфон", "часы", "laptop", "notebook", "case", "styler", "vacuum", "headphones", "smartphone", "watch"],
+    "стайлер": ["ноутбук", "корпус", "ролики", "наушники", "смартфон", "часы", "laptop", "notebook", "case", "stroller", "headphones", "smartphone", "watch"],
+    "корпус": ["ноутбук", "ролики", "стайлер", "наушники", "смартфон", "часы", "laptop", "notebook", "stroller", "styler", "headphones", "smartphone", "watch"],
+    "блок питания": ["ноутбук", "корпус", "ролики", "стайлер", "наушники", "смартфон", "часы", "laptop", "notebook", "case", "stroller", "styler", "headphones", "smartphone", "watch"],
 }
 
 
-# ============================================================
-# ФИЛЬТРЫ
-# ============================================================
 def _is_bad_url(url: str) -> bool:
     return any(bad in url.lower() for bad in BAD_URL_PATTERNS)
 
 
 def _url_matches_product(url: str, product_name: str) -> bool:
-    if _is_bad_url(url):
-        return False
+    if _is_bad_url(url): return False
     u, p = url.lower(), product_name.lower()
-
-    if any(k in p for k in ("band", "loop", "strap")):
-        return any(k in u for k in ("band", "loop", "strap", "shop/product"))
-
-    if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
-        return "watch-series" in u or "apple-watch" in u
-
+    if any(k in p for k in ("band", "loop", "strap")): return any(k in u for k in ("band", "loop", "strap", "shop/product"))
+    if "watch" in p and not any(k in p for k in ("band", "loop", "strap")): return "watch-series" in u or "apple-watch" in u
     if "macbook" in p: return "macbook" in u
     if "ноутбук" in p or "laptop" in p: return "noutbuk" in u or "laptop" in u
     if "iphone" in p: return "iphone" in u
     if "смартфон" in p or "smartphone" in p: return "smartfon" in u or "smartphone" in u
     if "ipad" in p: return "ipad" in u
-
     return True
 
 
-# ============================================================
-# TAVILY
-# ============================================================
-def _search_tavily(
-    query: str,
-    include_domains: Optional[list] = None,
-    max_results: int = 3,
-) -> dict:
+def _search_tavily(query: str, include_domains: Optional[list] = None, max_results: int = 3) -> dict:
     if not TAVILY_API_KEY:
         raise RuntimeError("TAVILY_API_KEY не задан")
-
     payload = {
         "api_key": TAVILY_API_KEY,
         "query": query,
@@ -139,16 +93,12 @@ def _search_tavily(
     }
     if include_domains:
         payload["include_domains"] = include_domains
-
     with httpx.Client(timeout=30.0) as client:
         resp = client.post(TAVILY_URL, json=payload)
         resp.raise_for_status()
         return resp.json()
 
 
-# ============================================================
-# ОЦЕНКА И КАРТИНКИ
-# ============================================================
 def _score_result(result: dict) -> int:
     url = (result.get("url") or "").lower()
     content = (result.get("raw_content") or result.get("content") or "").lower()
@@ -188,9 +138,6 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
     return None
 
 
-# ============================================================
-# ОПРЕДЕЛЕНИЕ КАТЕГОРИИ И ДОМЕНА
-# ============================================================
 def _detect_category(product_name: str) -> str:
     api_key = os.environ.get("OPENROUTER_API_KEY")
     if not api_key: return ""
@@ -226,28 +173,39 @@ def _find_official_domain(search_name: str) -> Optional[str]:
     bad_domains = (
         "dns-shop.ru", "mvideo.ru", "citilink.ru", "ozon.ru", "wildberries.ru",
         "regard.ru", "onlinetrade.ru", "apps.apple.com", "youtube.com",
-        "wikipedia.org", "amazon.com",
+        "wikipedia.org", "amazon.com", "tiktok.com", "kickstarter.com",
     )
     for r in (data.get("results") or []):
         url = r.get("url", "")
         if not url: continue
         domain = urlparse(url).netloc.replace("www.", "")
         if any(bad in domain for bad in bad_domains): continue
+        print(f"   ✅ Найден официальный домен: {domain}")
         return domain
     return None
 
 
-# ============================================================
-# ОСНОВНАЯ ФУНКЦИЯ
-# ============================================================
-def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
+def fetch_product_spec(
+    db: Session,
+    product_name: str,
+    official_domain: Optional[str] = None,
+) -> Optional[list[dict]]:
+    """
+    Возвращает СПИСОК лучших результатов из 3 источников.
+    Если official_domain передан — ищем строго на нём.
+    """
     category = _detect_category(product_name)
     search_name = f"{product_name} {category}" if category else product_name
     is_band = any(k in product_name.lower() for k in ("band", "loop", "strap"))
     if is_band:
         print(f"   🔄 Это ремешок, ищем строго ремешки")
 
-    official_domain = _find_official_domain(product_name)
+    # Если пользователь указал домен — используем его
+    if official_domain:
+        resolved_domain = official_domain.replace("https://", "").replace("http://", "").strip("/")
+        print(f"   🎯 Используем указанный домен: {resolved_domain}")
+    else:
+        resolved_domain = _find_official_domain(product_name)
 
     candidates = []
     queries = {
@@ -255,8 +213,8 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
         "shop": {"q": f"{search_name} характеристики", "domains": ["mvideo.ru", "citilink.ru", "ozon.ru", "regard.ru", "onlinetrade.ru"], "strict_domain": None},
     }
 
-    if official_domain:
-        queries["official"] = {"q": f"{product_name} specifications", "domains": [official_domain, f"www.{official_domain}"], "strict_domain": official_domain}
+    if resolved_domain:
+        queries["official"] = {"q": f"{product_name} specifications", "domains": [resolved_domain, f"www.{resolved_domain}"], "strict_domain": resolved_domain}
     else:
         queries["official"] = {"q": f"{product_name} technical specifications", "domains": FALLBACK_DOMAINS, "strict_domain": None}
 
@@ -286,7 +244,6 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             if len(content) < 500: continue
             content_low = content.lower()
 
-            # Проверка на чужие категории (русские + английские)
             if category and category in FOREIGN_WORDS:
                 if any(fw in content_low for fw in FOREIGN_WORDS[category]):
                     print(f"      ⏭️ Пропуск (чужая категория '{category}'): {url}")
