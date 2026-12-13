@@ -1,13 +1,16 @@
 # backend/app/services/spec_fetcher.py
 """
 Сервис поиска технических характеристик через Tavily.
-Логика: параллельно опрашиваем 3 источника (DNS, магазины, официальный сайт).
-Возвращает список результатов (или список из одного, если найден только один).
+Логика: 
+  1. Автоматически находим официальный домен через поиск "official website".
+  2. Параллельно опрашиваем 3 источника (DNS, магазины, официальный сайт).
+  3. Возвращаем список результатов (или список из одного, если найден только один).
 Кэш НЕ используется — каждая генерация делает свежий поиск.
 """
 import os
 import re
 from typing import Optional
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.orm import Session
@@ -31,26 +34,12 @@ SHOP_DOMAINS = [
     "onlinetrade.ru",
 ]
 
-PRODUCT_DOMAINS = [
-    "www.apple.com", "apple.com",
-    "samsung.com", "www.samsung.com",
-    "dyson.com", "www.dyson.com",
-    "ray-ban.com", "www.ray-ban.com",
-    "meta.com", "www.meta.com",
-    "lenovo.com", "www.lenovo.com",
-    "hp.com", "www.hp.com",
-    "dell.com", "www.dell.com",
-    "asus.com", "www.asus.com",
-    "acer.com", "www.acer.com",
-    "sony.com", "www.sony.com",
-    "xiaomi.com", "www.mi.com",
-    "huawei.com", "www.huawei.com",
-    "google.com", "store.google.com",
-    "microsoft.com", "www.microsoft.com",
-    "beatsbydre.com",
+# Широкий список как fallback, если не удалось найти официальный домен
+FALLBACK_DOMAINS = [
+    "apple.com", "samsung.com", "dyson.com", "ray-ban.com", "meta.com",
+    "lenovo.com", "hp.com", "dell.com", "asus.com", "acer.com", "sony.com",
+    "mi.com", "huawei.com", "google.com", "microsoft.com", "beatsbydre.com",
 ]
-
-SUPPORT_DOMAINS = ["support.apple.com"]
 
 BAD_IMAGE_WORDS = (
     "icon", "logo", "banner", "sprite", "favicon",
@@ -73,7 +62,7 @@ QUALITY_KEYWORDS = (
 
 
 # ============================================================
-# НОРМАЛИЗАЦИЯ
+# НОРМАЛИЗАЦИЯ И ФИЛЬТРЫ
 # ============================================================
 def _is_bad_url(url: str) -> bool:
     u = url.lower()
@@ -86,23 +75,16 @@ def _url_matches_product(url: str, product_name: str) -> bool:
     u = url.lower()
     p = product_name.lower()
 
-    # Ремешки — только ремешки
     if any(k in p for k in ("band", "loop", "strap")):
         return any(k in u for k in ("band", "loop", "strap", "shop/product"))
 
-    # Часы — только часы
     if "watch" in p and not any(k in p for k in ("band", "loop", "strap")):
         return "watch-series" in u or "apple-watch" in u or "/watch/" in u
 
-    # Ноутбуки
     if "macbook" in p: return "macbook" in u
     if "ноутбук" in p or "laptop" in p: return "noutbuk" in u or "laptop" in u
-
-    # Телефоны
     if "iphone" in p: return "iphone" in u
     if "смартфон" in p or "телефон" in p: return "smartfon" in u or "telefon" in u
-
-    # Планшеты
     if "ipad" in p: return "ipad" in u
     if "планшет" in p: return "planshet" in u
 
@@ -209,17 +191,64 @@ def _extract_sku_from_url(url: str) -> Optional[str]:
 
 
 # ============================================================
+# АВТООПРЕДЕЛЕНИЕ ОФИЦИАЛЬНОГО ДОМЕНА
+# ============================================================
+def _find_official_domain(search_name: str) -> Optional[str]:
+    """
+    Делает поисковый запрос, чтобы найти официальный домен бренда.
+    Возвращает домен (например, 'shiftrobotics.io') или None.
+    """
+    print(f"   🔎 Ищем официальный домен для: {search_name}")
+    try:
+        data = _search_tavily(
+            query=f"{search_name} official website",
+            include_domains=None,
+            max_results=5,
+        )
+    except Exception as e:
+        print(f"      ⚠️ Ошибка поиска домена: {e}")
+        return None
+
+    results = data.get("results") or []
+    if not results:
+        return None
+
+    bad_domains = (
+        "dns-shop.ru", "mvideo.ru", "citilink.ru", "ozon.ru", "wildberries.ru",
+        "regard.ru", "onlinetrade.ru", "apps.apple.com", "youtube.com",
+        "wikipedia.org", "amazon.com", "ebay.com",
+    )
+
+    for r in results:
+        url = r.get("url", "")
+        if not url:
+            continue
+        parsed = urlparse(url)
+        domain = parsed.netloc.replace("www.", "")
+        if any(bad in domain for bad in bad_domains):
+            print(f"      ⏭️ Пропуск (не официальный): {domain}")
+            continue
+        print(f"   ✅ Найден официальный домен: {domain}")
+        return domain
+
+    return None
+
+
+# ============================================================
 # ОСНОВНАЯ ФУНКЦИЯ
 # ============================================================
 def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
     """
-    Возвращает СПИСОК лучших результатов из 3 источников (DNS, магазины, официальный).
-    Если для уровня нет карточек — пропускает его.
+    Возвращает СПИСОК лучших результатов из 3 источников.
+    Официальный домен определяется автоматически через поиск.
     """
     search_name = product_name
     is_band = any(k in product_name.lower() for k in ("band", "loop", "strap"))
     if is_band:
         print(f"   🔄 Это ремешок, ищем строго ремешки (исключаем часы)")
+
+    # 1. Автоматически определяем официальный домен
+    official_domain = _find_official_domain(search_name)
 
     candidates = []
     queries = {
@@ -233,12 +262,20 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             "domains": ["mvideo.ru", "citilink.ru", "ozon.ru", "regard.ru", "onlinetrade.ru"],
             "strict_domain": None,
         },
-        "official": {
-            "q": f"{search_name} technical specifications",
-            "domains": PRODUCT_DOMAINS,
-            "strict_domain": None,
-        },
     }
+
+    if official_domain:
+        queries["official"] = {
+            "q": f"{search_name} specifications",
+            "domains": [official_domain, f"www.{official_domain}"],
+            "strict_domain": official_domain,
+        }
+    else:
+        queries["official"] = {
+            "q": f"{search_name} technical specifications",
+            "domains": FALLBACK_DOMAINS,
+            "strict_domain": None,
+        }
 
     for level, cfg in queries.items():
         print(f"   🔎 Tavily: {level}...")
@@ -266,21 +303,18 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
             if level == "official" and not _url_matches_product(url, product_name):
                 continue
 
-            # Если это ремешок — исключаем всё, что похоже на часы
+            # Ремешки — только ремешки
             if is_band:
                 if "watch" in url_low and not any(k in url_low for k in ("band", "loop", "strap", "shop/product")):
                     print(f"      ⏭️ Пропуск (часы, а не ремешок): {url}")
                     continue
 
-            # Проверка на соответствие типа товара (для не-Apple)
+            # Проверка на соответствие типа товара
             p_low = product_name.lower()
-            # Если ищем не ноутбук, а нашли ноутбук — отбрасываем
             if not any(k in p_low for k in ("ноутбук", "laptop", "macbook", "notebook")):
                 if any(k in url_low for k in ("noutbuk", "laptop", "notebook", "macbook")):
                     print(f"      ⏭️ Пропуск (нашли ноутбук, а ищем другое): {url}")
                     continue
-            
-            # Если ищем не телефон, а нашли телефон — отбрасываем
             if not any(k in p_low for k in ("смартфон", "телефон", "iphone", "smartphone")):
                 if any(k in url_low for k in ("smartfon", "telefon", "iphone", "smartphone")):
                     print(f"      ⏭️ Пропуск (нашли телефон, а ищем другое): {url}")
@@ -327,7 +361,6 @@ def fetch_product_spec(db: Session, product_name: str) -> Optional[list[dict]]:
         print(f"   ❌ Tavily ничего не нашёл для {product_name}")
         return None
 
-    # Оставляем по одному лучшему на каждый уровень
     best_by_level = {}
     for c in candidates:
         lvl = c["level"]
