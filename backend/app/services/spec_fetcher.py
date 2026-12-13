@@ -202,7 +202,16 @@ def fetch_product_spec(
 
     # Если пользователь указал домен — используем его
     if official_domain:
-        resolved_domain = official_domain.replace("https://", "").replace("http://", "").strip("/")
+        from urllib.parse import urlparse
+        # Если передали полный URL — извлекаем только домен
+        if "://" in official_domain:
+            parsed = urlparse(official_domain)
+            resolved_domain = parsed.netloc
+        else:
+            # Если передали просто домен (возможно, с путём) — берём часть до первого "/"
+            resolved_domain = official_domain.split("/")[0]
+        resolved_domain = resolved_domain.replace("www.", "")
+        print(f"   🎯 Используем указанный домен: {resolved_domain}")
         print(f"   🎯 Используем указанный домен: {resolved_domain}")
     else:
         resolved_domain = _find_official_domain(product_name)
